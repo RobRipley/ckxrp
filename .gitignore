@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+node_modules/
+.DS_Store
+.dfx/
+.icp/
+dist/
+*.wasm
+*.wasm.gz
