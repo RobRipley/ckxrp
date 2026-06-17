@@ -17,6 +17,7 @@ pub mod clients;
 pub mod deposit;
 pub mod guard;
 pub mod management;
+pub mod recovery;
 pub mod state;
 pub mod types;
 pub mod withdraw;
@@ -384,6 +385,58 @@ fn resume() -> Result<(), String> {
     require_governance()?;
     state::set_halted(false, None);
     Ok(())
+}
+
+/// Resolve a quarantined deposit (governance): refund-to-source or attribute-and-
+/// mint. Capped at the verified delivered amount; consumable exactly once.
+#[ic_cdk::update]
+async fn recover_quarantine(
+    tx_hash: String,
+    action: recovery::RecoveryAction,
+) -> Result<String, String> {
+    require_governance()?;
+    let cfg = state::config();
+    let ledger = clients::RealLedger {
+        ledger_id: cfg.ledger_id,
+        minter: ic_cdk::id(),
+    };
+    recovery::recover_quarantine(
+        &ledger,
+        &cfg,
+        ic_cdk::id(),
+        tx_hash,
+        action,
+        ic_cdk::api::time(),
+    )
+    .await
+}
+
+/// A quarantined deposit awaiting governance recovery.
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct QuarantineView {
+    pub tx_hash: String,
+    pub drops: u128,
+    pub destination_tag: Option<u32>,
+    pub source: Option<String>,
+    pub reason: String,
+    pub resolved: bool,
+}
+
+/// List quarantined deposits (governance only).
+#[ic_cdk::query]
+fn list_quarantine(limit: u32) -> Result<Vec<QuarantineView>, String> {
+    require_governance()?;
+    Ok(state::quarantine_list(limit as usize)
+        .into_iter()
+        .map(|(h, r)| QuarantineView {
+            tx_hash: h.0,
+            drops: r.drops,
+            destination_tag: r.destination_tag,
+            source: r.source,
+            reason: r.reason,
+            resolved: r.resolved,
+        })
+        .collect())
 }
 
 /// Run a reconcile cycle on demand (governance). Returns the verdict string.

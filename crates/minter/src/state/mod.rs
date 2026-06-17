@@ -199,6 +199,8 @@ pub enum ClaimResult {
 pub struct QuarantineRecord {
     pub drops: Drops,
     pub destination_tag: Option<u32>,
+    /// The sending XRPL address, if known — for refund-to-source recovery.
+    pub source: Option<String>,
     pub reason: String,
     /// Set once resolved (refunded or attributed) — consumable exactly once.
     pub resolved: bool,
@@ -240,11 +242,23 @@ pub enum WithdrawalState {
     Failed { reason: String },
 }
 
+/// What a withdrawal is FOR — determines its failure handling.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq)]
+pub enum WithdrawalKind {
+    /// A user withdrawal: a burn backs it; on failure the burned ckXRP is re-minted.
+    User,
+    /// A governance refund of a quarantined deposit back to its source XRPL
+    /// address: no ckXRP is involved; on confirm the quarantine is resolved, and on
+    /// failure nothing is re-minted (the quarantine stays for retry).
+    QuarantineRefund { tx_hash: String },
+}
+
 /// A withdrawal request and its lifecycle. `created_at_time` keys the idempotent
 /// burn (and any refund re-mint).
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq)]
 pub struct WithdrawalRecord {
     pub id: u64,
+    pub kind: WithdrawalKind,
     pub owner: Principal,
     pub subaccount: Option<[u8; 32]>,
     pub amount: Drops,
@@ -511,8 +525,14 @@ pub fn get_quarantine(hash: &TxHash) -> Option<QuarantineRecord> {
     QUARANTINE.with(|q| q.borrow().get(hash))
 }
 
+/// Up to `limit` quarantine records (for the governance dashboard).
+pub fn quarantine_list(limit: usize) -> Vec<(TxHash, QuarantineRecord)> {
+    QUARANTINE.with(|q| q.borrow().iter().take(limit).collect())
+}
+
 /// Mark a quarantine record resolved exactly once; returns false if absent or
-/// already resolved (so it can never be both refunded and attributed).
+/// already resolved (so it can never be both refunded and attributed, and a
+/// refund-to-source cannot be enqueued twice).
 pub fn mark_quarantine_resolved(hash: &TxHash) -> bool {
     QUARANTINE.with(|q| {
         let mut map = q.borrow_mut();
@@ -525,6 +545,20 @@ pub fn mark_quarantine_resolved(hash: &TxHash) -> bool {
             _ => false,
         }
     })
+}
+
+/// Re-open a quarantine record (clear `resolved`) — used when an enqueued
+/// refund-to-source ultimately failed to deliver, so governance can retry it.
+pub fn reopen_quarantine(hash: &TxHash) {
+    QUARANTINE.with(|q| {
+        let mut map = q.borrow_mut();
+        if let Some(mut rec) = map.get(hash) {
+            if rec.resolved {
+                rec.resolved = false;
+                map.insert(hash.clone(), rec);
+            }
+        }
+    });
 }
 
 // ─── Rolling mint-cap window (Phase-1 risk control) ──────────────────────────

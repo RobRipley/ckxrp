@@ -62,11 +62,27 @@ type NotifyResult = variant {
   // the caller should retry later.
   Pending;
 };
+// A quarantined deposit awaiting governance recovery.
+type QuarantineView = record {
+  resolved : bool;
+  source : opt text;
+  destination_tag : opt nat32;
+  tx_hash : text;
+  drops : nat;
+  reason : text;
+};
+type RecoveryAction = variant {
+  // Attribute the quarantined deposit to an IC account and mint it.
+  AttributeAndMint : record { owner : principal; subaccount : opt blob };
+  // Send the quarantined drops back to the original sending XRPL address.
+  RefundToSource;
+};
 type Result = variant { Ok : text; Err : text };
 type Result_1 = variant { Ok : DepositInfo; Err : text };
 type Result_2 = variant { Ok; Err : text };
-type Result_3 = variant { Ok : NotifyResult; Err : text };
-type Result_4 = variant { Ok : WithdrawResult; Err : text };
+type Result_3 = variant { Ok : vec QuarantineView; Err : text };
+type Result_4 = variant { Ok : NotifyResult; Err : text };
+type Result_5 = variant { Ok : WithdrawResult; Err : text };
 // Type used for encoding/decoding:
 // `record {
 // response : http_response;
@@ -131,13 +147,18 @@ service : (InitArg) -> {
   get_minter_info : () -> (MinterInfo) query;
   get_withdrawal_status : (nat64) -> (opt WithdrawalView) query;
   halt : (text) -> (Result_2);
+  // List quarantined deposits (governance only).
+  list_quarantine : (nat32) -> (Result_3) query;
   // Notify the minter of a deposit transaction hash to verify and credit.
-  notify_deposit : (text) -> (Result_3);
+  notify_deposit : (text) -> (Result_4);
+  // Resolve a quarantined deposit (governance): refund-to-source or attribute-and-
+  // mint. Capped at the verified delivered amount; consumable exactly once.
+  recover_quarantine : (text, RecoveryAction) -> (Result);
   resume : () -> (Result_2);
   // Burn ckXRP and withdraw native XRP. Requires a prior `icrc2_approve` of the
   // minter for `amount`. Returns a withdrawal id to poll; the burn + XRPL Payment
   // are driven asynchronously (idempotently) by the withdrawal engine.
-  withdraw_xrp : (WithdrawArg) -> (Result_4);
+  withdraw_xrp : (WithdrawArg) -> (Result_5);
   xrp_transform_account : (TransformArgs) -> (HttpResponse) query;
   xrp_transform_server : (TransformArgs) -> (HttpResponse) query;
   xrp_transform_submit : (TransformArgs) -> (HttpResponse) query;

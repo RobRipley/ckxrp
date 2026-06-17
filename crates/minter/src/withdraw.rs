@@ -9,8 +9,8 @@ use candid::Principal;
 
 use crate::clients::{LedgerClient, RippledClient, ThresholdSigner};
 use crate::state::events::Event;
-use crate::state::{self, Config, WithdrawalRecord, WithdrawalState};
-use crate::types::{Drops, StorableAccount};
+use crate::state::{self, Config, WithdrawalKind, WithdrawalRecord, WithdrawalState};
+use crate::types::{Drops, StorableAccount, TxHash};
 use crate::xrpl::rpc::XrpTxStatus;
 use xrpl_core::{
     account_id_from_classic_address, ed25519_signing_pubkey, serialize_signed, serialize_unsigned,
@@ -240,6 +240,7 @@ pub fn request_withdraw(
     let id = state::next_withdrawal_id();
     state::put_withdrawal(WithdrawalRecord {
         id,
+        kind: WithdrawalKind::User,
         owner,
         subaccount,
         amount,
@@ -406,6 +407,52 @@ async fn refund(ledger: &impl LedgerClient, rec: &WithdrawalRecord) -> Result<u6
         .map_err(|e| format!("refund mint failed: {e:?}"))
 }
 
+/// Mark a quarantine resolved (consumable once) after its refund-to-source landed.
+fn resolve_quarantine_refund(tx_hash: &str, drops: Drops) {
+    state::mark_quarantine_resolved(&TxHash(tx_hash.to_string()));
+    state::append_event(Event::QuarantineResolved {
+        tx_hash: tx_hash.to_string(),
+        action: "refund-to-source".to_string(),
+        drops,
+        minted: 0,
+    });
+}
+
+/// Settle an undeliverable (tec / expired) withdrawal: a user withdrawal re-mints
+/// the burned amount; a quarantine-refund has no ckXRP to re-mint, so it is marked
+/// Failed and its quarantine stays unresolved for governance retry/attribution.
+async fn settle_undeliverable(
+    ledger: &impl LedgerClient,
+    rec: &WithdrawalRecord,
+) -> Result<DriveAction, String> {
+    match &rec.kind {
+        WithdrawalKind::User => {
+            let block = refund(ledger, rec).await?;
+            finalize(rec.id, WithdrawalState::Refunded { block });
+            state::append_event(Event::WithdrawalRefunded {
+                id: rec.id,
+                amount: rec.amount,
+                block,
+            });
+            state::sub_owed(rec.amount);
+            Ok(DriveAction::Refunded(rec.id))
+        }
+        WithdrawalKind::QuarantineRefund { tx_hash } => {
+            let reason = "refund-to-source did not deliver".to_string();
+            finalize(
+                rec.id,
+                WithdrawalState::Failed {
+                    reason: reason.clone(),
+                },
+            );
+            state::append_event(Event::WithdrawalFailed { id: rec.id, reason });
+            // Re-open the quarantine so governance can retry or attribute instead.
+            state::reopen_quarantine(&TxHash(tx_hash.clone()));
+            Ok(DriveAction::Failed(rec.id))
+        }
+    }
+}
+
 async fn confirm_in_flight(
     rippled: &impl RippledClient,
     ledger: &impl LedgerClient,
@@ -450,43 +497,34 @@ async fn confirm_in_flight(
                 },
             );
             state::append_event(Event::WithdrawalConfirmed { id, ledger_index });
-            state::sub_owed(rec.amount);
+            match &rec.kind {
+                WithdrawalKind::User => state::sub_owed(rec.amount),
+                WithdrawalKind::QuarantineRefund { tx_hash } => {
+                    resolve_quarantine_refund(tx_hash, rec.amount)
+                }
+            }
             state::advance_sequence(); // tesSUCCESS consumed the sequence
             state::clear_in_flight();
             Ok(DriveAction::Confirmed(id))
         }
         ConfirmDecision::FailedRefund => {
-            // Landed tec: the fee was burned, the sequence consumed. Refund + record
-            // the destroyed fee + advance the sequence.
-            let block = refund(ledger, &rec).await?;
-            finalize(id, WithdrawalState::Refunded { block });
+            // Landed tec: the fee was burned, the sequence consumed.
             state::append_event(Event::FeeDestroyed {
                 drops: cfg.fee_drops,
                 context: format!("landed tec on withdrawal {id}"),
             });
-            state::append_event(Event::WithdrawalRefunded {
-                id,
-                amount: rec.amount,
-                block,
-            });
-            state::sub_owed(rec.amount);
+            let action = settle_undeliverable(ledger, &rec).await?;
             state::advance_sequence();
             state::clear_in_flight();
-            Ok(DriveAction::Refunded(id))
+            Ok(action)
         }
         ConfirmDecision::RefundReuseSequence => {
-            // Never landed (LLS expired): refund and REUSE the unconsumed sequence.
-            let block = refund(ledger, &rec).await?;
-            finalize(id, WithdrawalState::Refunded { block });
-            state::append_event(Event::WithdrawalRefunded {
-                id,
-                amount: rec.amount,
-                block,
-            });
-            state::sub_owed(rec.amount);
+            // Never landed (LLS expired): make the user whole and REUSE the
+            // unconsumed sequence for the next withdrawal.
+            let action = settle_undeliverable(ledger, &rec).await?;
             // deliberately NOT advancing the sequence — it was never consumed.
             state::clear_in_flight();
-            Ok(DriveAction::Refunded(id))
+            Ok(action)
         }
         ConfirmDecision::StillPending => Ok(DriveAction::Pending(id)),
         ConfirmDecision::NeedsOperator { reason } => {

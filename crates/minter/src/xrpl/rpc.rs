@@ -118,6 +118,8 @@ pub struct ValidatedTx {
     pub engine_result: String,
     /// e.g. `"Payment"`. Empty string if absent.
     pub transaction_type: String,
+    /// Source (sending) classic address — for refund-to-source recovery.
+    pub source: Option<String>,
     /// Destination classic address, if present.
     pub destination: Option<String>,
     /// `Some(0)` (a real zero tag) is distinct from `None` (no tag).
@@ -286,6 +288,7 @@ pub fn transform_tx(args: TransformArgs) -> HttpResponse {
                 "engine_result": meta.and_then(|m| m.get("TransactionResult")),
                 "ledger_index": r.and_then(|r| r.get("ledger_index")),
                 "transaction_type": r.and_then(|r| tx_field(r, "TransactionType")),
+                "account": r.and_then(|r| tx_field(r, "Account")),
                 "destination": r.and_then(|r| tx_field(r, "Destination")),
                 "destination_tag": r.and_then(|r| tx_field(r, "DestinationTag")),
                 // Partial-payment-safe: the actually-delivered amount, NOT Amount.
@@ -459,6 +462,7 @@ pub fn parse_deposit_tx(body: &[u8]) -> Result<XrpTxOutcome, String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let source = v.get("account").and_then(Value::as_str).map(String::from);
     let destination = v
         .get("destination")
         .and_then(Value::as_str)
@@ -471,6 +475,7 @@ pub fn parse_deposit_tx(body: &[u8]) -> Result<XrpTxOutcome, String> {
         succeeded: engine_result.starts_with("tes"),
         engine_result,
         transaction_type,
+        source,
         destination,
         destination_tag,
         delivered,

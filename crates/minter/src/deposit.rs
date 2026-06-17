@@ -33,6 +33,8 @@ pub enum DepositDecision {
     Quarantine {
         drops: Drops,
         tag: Option<u32>,
+        /// The sending XRPL address (for refund-to-source recovery), if known.
+        source: Option<String>,
         reason: String,
     },
     /// The tx is structurally unusable as a deposit (failed, non-Payment, wrong
@@ -65,6 +67,7 @@ pub fn decide_deposit(
         XrpTxOutcome::Validated(tx) => tx,
     };
     let tag_field = tx.destination_tag; // Copy; captured before any partial move
+    let source_field = tx.source.clone();
 
     if !tx.succeeded {
         return DepositDecision::Reject {
@@ -99,6 +102,7 @@ pub fn decide_deposit(
             return DepositDecision::Quarantine {
                 drops: 0,
                 tag: tag_field,
+                source: source_field.clone(),
                 reason: "delivered_amount unavailable".to_string(),
             };
         }
@@ -117,6 +121,7 @@ pub fn decide_deposit(
                 return DepositDecision::Quarantine {
                     drops,
                     tag: tag_field,
+                    source: source_field.clone(),
                     reason: format!("unknown destination tag {tag}"),
                 };
             }
@@ -125,6 +130,7 @@ pub fn decide_deposit(
             return DepositDecision::Quarantine {
                 drops,
                 tag: tag_field,
+                source: source_field.clone(),
                 reason: "missing or zero destination tag".to_string(),
             };
         }
@@ -134,6 +140,7 @@ pub fn decide_deposit(
         return DepositDecision::Quarantine {
             drops,
             tag: tag_field,
+            source: source_field.clone(),
             reason: format!("below minimum deposit ({drops} < {min_deposit_drops})"),
         };
     }
@@ -179,12 +186,19 @@ fn outcome_from_state(s: SeenState) -> ProcessOutcome {
 }
 
 /// Record a quarantined deposit (held, backed) and return its outcome.
-fn quarantine(hash: &TxHash, drops: Drops, tag: Option<u32>, reason: String) -> ProcessOutcome {
+fn quarantine(
+    hash: &TxHash,
+    drops: Drops,
+    tag: Option<u32>,
+    source: Option<String>,
+    reason: String,
+) -> ProcessOutcome {
     state::insert_quarantine(
         hash,
         QuarantineRecord {
             drops,
             destination_tag: tag,
+            source,
             reason: reason.clone(),
             resolved: false,
         },
@@ -246,9 +260,12 @@ pub async fn process_notify(
             state::finish_deposit(&hash, SeenState::Rejected);
             Ok(ProcessOutcome::Rejected { reason })
         }
-        DepositDecision::Quarantine { drops, tag, reason } => {
-            Ok(quarantine(&hash, drops, tag, reason))
-        }
+        DepositDecision::Quarantine {
+            drops,
+            tag,
+            source,
+            reason,
+        } => Ok(quarantine(&hash, drops, tag, source, reason)),
         DepositDecision::Credit {
             account,
             drops,
@@ -261,6 +278,7 @@ pub async fn process_notify(
                     &hash,
                     drops,
                     Some(tag),
+                    None, // recovery here is attribute-and-mint to the known account
                     format!(
                         "exceeds per-tx mint cap ({drops} > {})",
                         cfg.max_mint_per_tx_drops
@@ -274,6 +292,7 @@ pub async fn process_notify(
                     &hash,
                     drops,
                     Some(tag),
+                    None,
                     "exceeds per-window mint cap".to_string(),
                 ));
             }
@@ -327,6 +346,7 @@ mod tests {
             }
             .to_string(),
             transaction_type: ttype.to_string(),
+            source: Some("rSenderAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string()),
             destination: destination.map(String::from),
             destination_tag: tag,
             delivered,
@@ -387,6 +407,7 @@ mod tests {
             DepositDecision::Quarantine {
                 drops: 1,
                 tag: Some(5),
+                source: Some("rSenderAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string()),
                 reason: "below minimum deposit (1 < 100000)".to_string()
             }
         );
@@ -483,6 +504,7 @@ mod tests {
             DepositDecision::Quarantine {
                 drops: 0,
                 tag: Some(5),
+                source: Some("rSenderAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string()),
                 reason: "delivered_amount unavailable".to_string()
             }
         );
