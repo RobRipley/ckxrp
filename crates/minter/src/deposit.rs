@@ -667,7 +667,7 @@ mod tests {
     /// A 64-hex tx hash unique per `seed` so tests don't collide in shared state.
     fn hash64(seed: u8) -> String {
         let c = char::from_digit((seed % 16) as u32, 16).unwrap();
-        std::iter::repeat(c).take(64).collect()
+        std::iter::repeat_n(c, 64).collect()
     }
 
     fn test_cfg() -> Config {

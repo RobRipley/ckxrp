@@ -162,18 +162,15 @@ async fn resolve_custody() -> Result<(String, String), String> {
 
 #[ic_cdk::init]
 fn init(arg: InitArg) {
-    let mut cfg = Config::default();
-    cfg.governance_principal = arg.governance_principal;
-    cfg.ledger_id = arg.ledger_id;
-    if let Some(k) = arg.schnorr_key_name {
-        cfg.schnorr_key_name = k;
-    }
-    if let Some(f) = arg.fee_drops {
-        cfg.fee_drops = f;
-    }
-    if let Some(m) = arg.min_deposit_drops {
-        cfg.min_deposit_drops = m;
-    }
+    let d = Config::default();
+    let cfg = Config {
+        governance_principal: arg.governance_principal,
+        ledger_id: arg.ledger_id,
+        schnorr_key_name: arg.schnorr_key_name.unwrap_or(d.schnorr_key_name),
+        fee_drops: arg.fee_drops.unwrap_or(d.fee_drops),
+        min_deposit_drops: arg.min_deposit_drops.unwrap_or(d.min_deposit_drops),
+        ..Config::default()
+    };
     state::set_config(cfg);
     start_timers();
 }

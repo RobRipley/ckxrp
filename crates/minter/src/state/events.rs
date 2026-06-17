@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn mint_minus_burn_is_supply() {
-        let events = vec![
+        let events = [
             Event::DepositMinted {
                 tx_hash: "A".into(),
                 tag: 1,
@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn refund_re_mints_into_supply() {
         // A burned-then-refunded withdrawal nets to zero supply change.
-        let events = vec![
+        let events = [
             Event::DepositMinted {
                 tx_hash: "A".into(),
                 tag: 1,
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn quarantine_and_fees_are_tracked() {
-        let events = vec![
+        let events = [
             Event::Quarantined {
                 tx_hash: "Q".into(),
                 drops: 250_000,
@@ -245,7 +245,7 @@ mod tests {
         // Two quarantined deposits: one refunded (mints 0), one attributed (mints
         // the full amount). The held bucket nets to zero; supply rises by the
         // attributed amount only.
-        let events = vec![
+        let events = [
             Event::Quarantined {
                 tx_hash: "R".into(),
                 drops: 100,
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn fold_is_deterministic() {
-        let events = vec![
+        let events = [
             Event::DepositMinted {
                 tx_hash: "A".into(),
                 tag: 1,

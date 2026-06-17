@@ -164,8 +164,7 @@ pub enum ConfirmDecision {
 /// refund: we additionally require the LLS to be safely past AND the account
 /// sequence to confirm the original was not consumed.
 ///
-/// - `status`        — `tx`-by-local-hash result (Validated=tes, Failed=landed tec,
-///                      NotFound=not in a validated ledger).
+/// - `status` — `tx`-by-local-hash result (Validated=tes / Failed=landed tec / NotFound=not validated).
 /// - `our_sequence`  — the sequence we signed with.
 /// - `account_sequence` — the account's current next sequence (account_info).
 /// - `current_ledger`, `last_ledger_sequence`, `lls_margin` — expiry evidence.
@@ -706,9 +705,10 @@ mod driver_tests {
     const DEST: &str = "rUn84CUYbNjRoTQ6mSW7BVJPSVJNLb1QLo";
 
     fn cfg() -> Config {
-        let mut c = Config::default();
-        c.fee_drops = 100;
-        c
+        Config {
+            fee_drops: 100,
+            ..Config::default()
+        }
     }
     fn owner() -> Principal {
         Principal::from_slice(&[3; 12])

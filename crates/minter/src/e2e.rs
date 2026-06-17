@@ -3,17 +3,16 @@
 //! quarantine → governance recovery. These exercise the phases TOGETHER (the
 //! per-module tests exercise them in isolation) and assert the supply invariant
 //! holds across the lifecycle. A real-replica e2e against a stock `ic-icrc1-ledger`
-//! + a mock rippled canister runs under PocketIC (see `tools/fetch-test-artifacts.sh`
-//! and `crates/mock-rippled`); this fakes-based flow is the network-free CI guard.
-
-#![cfg(test)]
+//! runs under PocketIC, mocking the rippled HTTPS outcalls directly (see
+//! `docs/POCKETIC_E2E.md` + `tools/fetch-test-artifacts.sh`); this fakes-based flow
+//! is the network-free CI guard.
 
 use candid::Principal;
 
 use crate::clients::fakes::{FakeLedger, FakeRippled, FakeSigner};
 use crate::state::invariant::ReconcileVerdict;
 use crate::state::{self, Config, WithdrawalState};
-use crate::types::{StorableAccount, TxHash};
+use crate::types::StorableAccount;
 use crate::xrpl::rpc::{DeliveredAmount, ValidatedTx, XrpAccountInfo, XrpTxOutcome, XrpTxStatus};
 use crate::{deposit, management, recovery, withdraw};
 
@@ -40,9 +39,10 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 fn cfg() -> Config {
-    let mut c = Config::default();
-    c.fee_drops = 100;
-    c
+    Config {
+        fee_drops: 100,
+        ..Config::default()
+    }
 }
 
 fn deposit_tx(custody: &str, tag: u32, drops: u128) -> XrpTxOutcome {
