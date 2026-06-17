@@ -8,3 +8,7 @@ node_modules/
 dist/
 *.wasm
 *.wasm.gz
+# dfx writes local canister ids + DFX_NETWORK here (regenerated on deploy)
+.env
+# local Claude Code config + dev-server launch config
+.claude/

@@ -10,6 +10,22 @@
       "candid": "ledger/ledger.did",
       "wasm": "ledger/ic-icrc1-ledger.wasm.gz",
       "build": []
+    },
+    "internet_identity": {
+      "type": "custom",
+      "candid": "ii/internet_identity.did",
+      "wasm": "ii/internet_identity_dev.wasm.gz",
+      "build": [],
+      "remote": {
+        "id": {
+          "ic": "rdmx6-jaaaa-aaaaa-aaadq-cai"
+        }
+      }
+    },
+    "ckxrp_frontend": {
+      "type": "assets",
+      "source": ["frontend/dist"],
+      "dependencies": ["ckxrp_minter", "ckxrp_ledger", "internet_identity"]
     }
   },
   "defaults": {
