@@ -139,6 +139,9 @@ pub struct Runtime {
     pub verifications_in_flight: u32,
     /// True while a reconcile cycle is running (single-flight guard).
     pub reconcile_running: bool,
+    /// True while a withdrawal-engine tick is running (single-flight guard, so the
+    /// timer and a manual drive — or overlapping ticks — can't race the FSM steps).
+    pub drive_running: bool,
     /// Highest validated ledger index a reconcile has run at (monotonic guard).
     pub last_reconcile_ledger_index: u32,
     /// Set on a withdrawal anomaly (sequence advanced past ours, tx not found):
@@ -670,6 +673,28 @@ pub fn end_reconcile() {
     }
 }
 
+/// Claim the withdrawal-engine single-flight slot (so the timer + a manual drive,
+/// or overlapping ticks, can't race the FSM steps). Returns false if a tick is
+/// already running.
+pub fn try_begin_drive() -> bool {
+    let mut rt = runtime();
+    if rt.drive_running {
+        false
+    } else {
+        rt.drive_running = true;
+        set_runtime(rt);
+        true
+    }
+}
+
+pub fn end_drive() {
+    let mut rt = runtime();
+    if rt.drive_running {
+        rt.drive_running = false;
+        set_runtime(rt);
+    }
+}
+
 /// Enforce monotonic non-decreasing reconcile ledger index: returns false (and
 /// does nothing) if `ledger_index` regressed below the last reconcile; otherwise
 /// records it and returns true.
@@ -760,6 +785,17 @@ pub fn first_burned_withdrawal() -> Option<WithdrawalRecord> {
     })
 }
 
+/// The oldest withdrawal in `Submitted` state (for re-deriving the in-flight slot
+/// if it was orphaned by a trap/upgrade — the saga-resume safety net).
+pub fn first_submitted_withdrawal() -> Option<WithdrawalRecord> {
+    WITHDRAWALS.with(|w| {
+        w.borrow()
+            .iter()
+            .find(|(_, rec)| matches!(rec.state, WithdrawalState::Submitted { .. }))
+            .map(|(_, rec)| rec)
+    })
+}
+
 /// Current custody next-Sequence, initializing from the chain value if unset.
 pub fn current_sequence(chain_sequence: u32) -> u32 {
     let mut rt = runtime();
@@ -810,6 +846,7 @@ pub fn set_operator_hold(hold: bool) {
 pub fn reset_transient_guards() {
     let mut rt = runtime();
     rt.reconcile_running = false;
+    rt.drive_running = false;
     rt.verifications_in_flight = 0;
     set_runtime(rt);
 }

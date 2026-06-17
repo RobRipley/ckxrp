@@ -78,13 +78,14 @@ pub fn reconcile(s: &ReconcileSnapshot, tolerance: Drops) -> ReconcileVerdict {
             shortfall: obligations - s.custody_balance,
         };
     }
-    // 2. The two independent supply sources must agree (torn-op detector).
-    let (lo, hi) = if s.ledger_supply <= s.derived_supply {
-        (s.ledger_supply, s.derived_supply)
-    } else {
-        (s.derived_supply, s.ledger_supply)
-    };
-    if hi - lo > tolerance {
+    // 2. Supply cross-check — ONE-SIDED. The minter only tracks its own
+    //    mints/burns, so `derived = minted − burned`. The ledger ALSO burns fees on
+    //    user-initiated transfers/approves the minter never sees, so the benign
+    //    case is `derived ≥ ledger` (fees burned below the minter's view) — never
+    //    alarm on that. Only `ledger > derived` is dangerous: the ledger holds MORE
+    //    ckXRP than the minter ever minted-minus-burned (unexplained over-issuance
+    //    / a torn burn) → alarm.
+    if s.ledger_supply > s.derived_supply.saturating_add(tolerance) {
         return ReconcileVerdict::SupplyMismatch {
             ledger: s.ledger_supply,
             derived: s.derived_supply,
@@ -177,6 +178,30 @@ mod tests {
                 derived: 9_000_000
             }
         );
+    }
+
+    #[test]
+    fn ledger_below_derived_is_benign_fee_burn() {
+        // The ledger burned fees (user transfers/approves) the minter never saw, so
+        // ledger_supply < derived_supply. That is expected — NOT a mismatch.
+        let mut s = base();
+        s.ledger_supply = 9_999_000; // 1000-drop approve fee burned on the ledger
+        s.derived_supply = 10_000_000; // minter's mint−burn view
+        s.custody_balance = s.operator_capital + s.ledger_supply; // backs the ledger supply
+        assert_eq!(reconcile(&s, 0), ReconcileVerdict::Ok);
+    }
+
+    #[test]
+    fn ledger_above_derived_is_a_real_mismatch() {
+        // The ledger somehow has MORE than the minter minted-minus-burned →
+        // over-issuance / torn burn → alarm.
+        let mut s = base();
+        s.derived_supply = 9_000_000;
+        s.ledger_supply = 10_000_000;
+        assert!(matches!(
+            reconcile(&s, 0),
+            ReconcileVerdict::SupplyMismatch { .. }
+        ));
     }
 
     #[test]
