@@ -23,6 +23,9 @@ pub mod types;
 pub mod withdraw;
 pub mod xrpl;
 
+#[cfg(test)]
+mod e2e;
+
 use candid::{CandidType, Deserialize, Principal};
 use ic_cdk::api::management_canister::http_request::{HttpResponse, TransformArgs};
 
