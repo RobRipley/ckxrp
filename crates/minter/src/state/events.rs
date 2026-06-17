@@ -91,8 +91,10 @@ impl Storable for Event {
     const BOUND: Bound = Bound::Unbounded;
 }
 
-/// The result of folding the audit log: exact base-unit tallies used by reconcile.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The result of folding the audit log: exact base-unit tallies. Maintained
+/// incrementally by `state::append_event` (so the reconcile's event-derived-supply
+/// leg is O(1)) and also recomputable from the full log via [`tally`] for audit.
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SupplyTally {
     /// Total minted (deposits credited + withdrawal refunds re-minted).
     pub minted: Drops,
@@ -112,31 +114,46 @@ impl SupplyTally {
     }
 }
 
-/// Pure, deterministic fold of the audit log into [`SupplyTally`]. The single
-/// source of the "event-derived supply" leg of the three-way reconcile.
+impl Storable for SupplyTally {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(Encode!(self).expect("encode SupplyTally"))
+    }
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        Decode!(&bytes, Self).expect("decode SupplyTally")
+    }
+    const BOUND: Bound = Bound::Bounded {
+        max_size: 96,
+        is_fixed_size: false,
+    };
+}
+
+/// Apply one event's contribution to a running tally. The single definition of how
+/// each event moves the books — used by both the incremental running tally
+/// (`state::append_event`) and the full-log [`tally`] fold, so they cannot drift.
+pub fn apply(t: &mut SupplyTally, ev: &Event) {
+    match ev {
+        Event::DepositMinted { drops, .. } => t.minted = t.minted.saturating_add(*drops),
+        Event::WithdrawalRefunded { amount, .. } => t.minted = t.minted.saturating_add(*amount),
+        Event::BurnAccepted { amount, .. } => t.burned = t.burned.saturating_add(*amount),
+        Event::Quarantined { drops, .. } => t.quarantined = t.quarantined.saturating_add(*drops),
+        Event::QuarantineResolved { drops, minted, .. } => {
+            // The resolved deposit leaves the held bucket; if it was
+            // attributed-and-minted, that `minted` also enters supply.
+            t.quarantined = t.quarantined.saturating_sub(*drops);
+            t.minted = t.minted.saturating_add(*minted);
+        }
+        Event::FeeDestroyed { drops, .. } => {
+            t.destroyed_fees = t.destroyed_fees.saturating_add(u128::from(*drops))
+        }
+        _ => {}
+    }
+}
+
+/// Pure, deterministic fold of the audit log into [`SupplyTally`].
 pub fn tally<'a>(events: impl Iterator<Item = &'a Event>) -> SupplyTally {
     let mut t = SupplyTally::default();
     for ev in events {
-        match ev {
-            Event::DepositMinted { drops, .. } => t.minted = t.minted.saturating_add(*drops),
-            Event::WithdrawalRefunded { amount, .. } => {
-                t.minted = t.minted.saturating_add(*amount)
-            }
-            Event::BurnAccepted { amount, .. } => t.burned = t.burned.saturating_add(*amount),
-            Event::Quarantined { drops, .. } => {
-                t.quarantined = t.quarantined.saturating_add(*drops)
-            }
-            Event::QuarantineResolved { drops, minted, .. } => {
-                // The resolved deposit leaves the held bucket; if it was
-                // attributed-and-minted, that `minted` also enters supply.
-                t.quarantined = t.quarantined.saturating_sub(*drops);
-                t.minted = t.minted.saturating_add(*minted);
-            }
-            Event::FeeDestroyed { drops, .. } => {
-                t.destroyed_fees = t.destroyed_fees.saturating_add(u128::from(*drops))
-            }
-            _ => {}
-        }
+        apply(&mut t, ev);
     }
     t
 }

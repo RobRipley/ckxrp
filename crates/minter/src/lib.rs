@@ -13,7 +13,10 @@
 //! Status: **NOT for real funds until independently audited.** Phase 1 reads a
 //! single rippled cluster — see the threat model.
 
+pub mod clients;
+pub mod deposit;
 pub mod guard;
+pub mod management;
 pub mod state;
 pub mod types;
 pub mod withdraw;
@@ -51,10 +54,29 @@ pub struct DepositInfo {
 
 #[derive(CandidType, Deserialize, Clone, Debug)]
 pub enum NotifyResult {
+    /// Verified and credited: `drops` ckXRP minted at ledger `block`.
     Minted { block: u64, drops: u128 },
+    /// Held for governance recovery (uncreditable: bad/zero/unknown tag, dust,
+    /// over-cap, or undeterminable delivered amount).
     Quarantined { reason: String },
-    AlreadyProcessed,
+    /// Structurally not a creditable deposit (failed, non-Payment, wrong dest).
+    Rejected { reason: String },
+    /// Not yet in a validated ledger (or a verification is already in flight) —
+    /// the caller should retry later.
     Pending,
+}
+
+impl From<deposit::ProcessOutcome> for NotifyResult {
+    fn from(o: deposit::ProcessOutcome) -> Self {
+        match o {
+            deposit::ProcessOutcome::Minted { block, drops } => {
+                NotifyResult::Minted { block, drops }
+            }
+            deposit::ProcessOutcome::Quarantined { reason } => NotifyResult::Quarantined { reason },
+            deposit::ProcessOutcome::Rejected { reason } => NotifyResult::Rejected { reason },
+            deposit::ProcessOutcome::Pending => NotifyResult::Pending,
+        }
+    }
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug)]
@@ -83,6 +105,14 @@ pub struct MinterInfo {
     pub decimals: u8,
     /// Number of registered deposit tags (a count only — the mapping is private).
     pub registered_tags: u64,
+    /// Event-log-derived ckXRP supply (minted − burned).
+    pub derived_supply: u128,
+    /// Currently-quarantined drops awaiting governance recovery.
+    pub quarantined_drops: u128,
+    /// Consecutive breached reconcile cycles (0 = healthy).
+    pub consecutive_breaches: u32,
+    /// Total audit events appended.
+    pub event_count: u64,
 }
 
 // ─── Caller-guard helpers (wrap the pure checks in `guard`) ───────────────────
@@ -141,6 +171,7 @@ fn init(arg: InitArg) {
         cfg.min_deposit_drops = m;
     }
     state::set_config(cfg);
+    start_timers();
 }
 
 #[ic_cdk::post_upgrade]
@@ -148,6 +179,28 @@ fn post_upgrade() {
     // Authoritative state lives in stable structures and persists automatically;
     // there is nothing to replay here. Saga-resume against the XRP Ledger is wired
     // by a post-replay timer in a later phase. We deliberately do NOT re-run init.
+    start_timers();
+}
+
+/// Start the periodic reconcile timer (no-op if `reconcile_interval_secs == 0`).
+fn start_timers() {
+    let interval = state::config().reconcile_interval_secs;
+    if interval == 0 {
+        return;
+    }
+    ic_cdk_timers::set_timer_interval(std::time::Duration::from_secs(interval), || {
+        ic_cdk::spawn(async {
+            if let Ok((addr, _)) = resolve_custody().await {
+                let cfg = state::config();
+                let rippled = clients::RealRippled;
+                let ledger = clients::RealLedger {
+                    ledger_id: cfg.ledger_id,
+                    minter: ic_cdk::id(),
+                };
+                let _ = management::reconcile_once(&rippled, &ledger, &cfg, &addr).await;
+            }
+        });
+    });
 }
 
 // ─── Endpoints ───────────────────────────────────────────────────────────────
@@ -170,12 +223,21 @@ async fn get_deposit_info(subaccount: Option<[u8; 32]>) -> Result<DepositInfo, S
 }
 
 /// Notify the minter of a deposit transaction hash to verify and credit.
-/// (Deposit FSM implemented in P2.)
 #[ic_cdk::update]
-async fn notify_deposit(_tx_hash: String) -> Result<NotifyResult, String> {
-    let _caller = require_not_anonymous()?;
+async fn notify_deposit(tx_hash: String) -> Result<NotifyResult, String> {
+    require_not_anonymous()?;
     require_not_halted()?;
-    Err("notify_deposit is implemented in build phase P2".to_string())
+    let (custody_address, _pubkey) = resolve_custody().await?;
+    let cfg = state::config();
+    let rippled = clients::RealRippled;
+    let ledger = clients::RealLedger {
+        ledger_id: cfg.ledger_id,
+        minter: ic_cdk::id(),
+    };
+    let now = ic_cdk::api::time();
+    let outcome =
+        deposit::process_notify(&rippled, &ledger, &tx_hash, now, &custody_address, &cfg).await?;
+    Ok(outcome.into())
 }
 
 /// Burn ckXRP and withdraw native XRP. (Withdraw FSM implemented in P3.)
@@ -191,6 +253,7 @@ async fn withdraw_xrp(_arg: WithdrawArg) -> Result<WithdrawResult, String> {
 fn get_minter_info() -> MinterInfo {
     let cfg = state::config();
     let rt = state::runtime();
+    let t = state::tallies();
     MinterInfo {
         custody_address: rt.custody_address,
         halted: rt.halted,
@@ -200,6 +263,10 @@ fn get_minter_info() -> MinterInfo {
         min_deposit_drops: cfg.min_deposit_drops,
         decimals: XRP_NATIVE_DECIMALS,
         registered_tags: state::with_registry(|r| r.len()),
+        derived_supply: t.derived_supply(),
+        quarantined_drops: t.quarantined,
+        consecutive_breaches: rt.consecutive_breaches,
+        event_count: state::event_count(),
     }
 }
 
@@ -217,6 +284,21 @@ fn resume() -> Result<(), String> {
     require_governance()?;
     state::set_halted(false, None);
     Ok(())
+}
+
+/// Run a reconcile cycle on demand (governance). Returns the verdict string.
+#[ic_cdk::update]
+async fn force_reconcile() -> Result<String, String> {
+    require_governance()?;
+    let (custody_address, _pubkey) = resolve_custody().await?;
+    let cfg = state::config();
+    let rippled = clients::RealRippled;
+    let ledger = clients::RealLedger {
+        ledger_id: cfg.ledger_id,
+        minter: ic_cdk::id(),
+    };
+    let verdict = management::reconcile_once(&rippled, &ledger, &cfg, &custody_address).await?;
+    Ok(format!("{verdict:?}"))
 }
 
 // ─── Transform shims (activate the rippled HTTPS outcalls) ────────────────────

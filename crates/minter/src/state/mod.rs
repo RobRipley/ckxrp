@@ -12,11 +12,13 @@ pub mod registry;
 use candid::{CandidType, Decode, Deserialize, Encode, Principal};
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
 use ic_stable_structures::storable::{Bound, Storable};
-use ic_stable_structures::{DefaultMemoryImpl, StableCell};
+use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap, StableCell, StableLog};
 use std::borrow::Cow;
 use std::cell::RefCell;
 
+use self::events::{Event, SupplyTally};
 use self::registry::Registry;
+use crate::types::{Drops, TxHash};
 
 /// Concrete memory backing every stable structure.
 pub type Memory = VirtualMemory<DefaultMemoryImpl>;
@@ -26,10 +28,13 @@ const MEM_CONFIG: MemoryId = MemoryId::new(0);
 const MEM_TAG_FWD: MemoryId = MemoryId::new(1);
 const MEM_TAG_REV: MemoryId = MemoryId::new(2);
 const MEM_TAG_PER_OWNER: MemoryId = MemoryId::new(3);
+const MEM_EVENTLOG_INDEX: MemoryId = MemoryId::new(4);
+const MEM_EVENTLOG_DATA: MemoryId = MemoryId::new(5);
+const MEM_SEEN: MemoryId = MemoryId::new(6);
+const MEM_QUARANTINE: MemoryId = MemoryId::new(7);
+// 8 reserved for the withdrawals map (P3).
 const MEM_RUNTIME: MemoryId = MemoryId::new(9);
-// Reserved for later phases (declared so ids are never accidentally reused):
-//   4 = event-log index, 5 = event-log data, 6 = seen-set,
-//   7 = withdrawals, 8 = quarantine.
+const MEM_TALLIES: MemoryId = MemoryId::new(10);
 
 /// Minter configuration, set once at `#[init]` and adjustable by governance.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq)]
@@ -57,6 +62,14 @@ pub struct Config {
     pub last_ledger_buffer: u32,
     /// Per-principal distinct-tag cap (anti-enumeration).
     pub max_tags_per_owner: u32,
+    /// Operator-funded genesis reserve / fee buffer (drops). Excluded from user
+    /// backing and never recovery-mintable; the reconcile floor offset.
+    pub operator_capital_drops: Drops,
+    /// Reconcile tolerance (drops) absorbing single-op timing skew before a
+    /// supply-mismatch / surplus is flagged.
+    pub reconcile_tolerance_drops: Drops,
+    /// Seconds between automatic reconcile cycles (0 disables the timer).
+    pub reconcile_interval_secs: u64,
 }
 
 impl Default for Config {
@@ -75,6 +88,9 @@ impl Default for Config {
             mint_window_secs: 3_600,
             last_ledger_buffer: 75,
             max_tags_per_owner: registry::DEFAULT_MAX_TAGS_PER_OWNER,
+            operator_capital_drops: 1_000_000, // 1 XRP base reserve seed
+            reconcile_tolerance_drops: 0,
+            reconcile_interval_secs: 300,
         }
     }
 }
@@ -102,6 +118,13 @@ pub struct Runtime {
     pub custody_address: Option<String>,
     /// Cached custody raw 32-byte Ed25519 pubkey (hex), for building Payments.
     pub custody_pubkey_hex: Option<String>,
+    /// Start of the current per-window mint accounting window (nanos).
+    pub mint_window_start_nanos: u64,
+    /// Drops minted since `mint_window_start_nanos` (Phase-1 rolling mint cap).
+    pub minted_in_window: Drops,
+    /// Consecutive reconcile cycles that found a breach (halt after a threshold, so
+    /// a single transient interleaving does not spuriously halt).
+    pub consecutive_breaches: u32,
 }
 
 impl Storable for Runtime {
@@ -116,6 +139,74 @@ impl Storable for Runtime {
         is_fixed_size: false,
     };
 }
+
+/// The lifecycle state of a notified deposit, keyed by tx hash in the seen-set.
+/// Persisting this is the primary exactly-once mechanism (the idempotent ledger
+/// mint is the backstop for the narrow trap window after the mint await returns).
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq)]
+pub enum SeenState {
+    /// Claimed for verification. `created_at_time` is fixed at first claim and
+    /// REUSED on every retry so the ledger dedups a re-mint; `since_nanos` ages the
+    /// claim so a trapped/abandoned verification can be reclaimed.
+    Pending {
+        since_nanos: u64,
+        created_at_time: u64,
+    },
+    /// Credited: `drops` minted at ledger `block` under `tag`.
+    Minted { drops: Drops, block: u64, tag: u32 },
+    /// Held for governance recovery (not credited).
+    Quarantined { drops: Drops },
+    /// Validated but structurally unusable (failed / non-Payment / wrong dest).
+    Rejected,
+}
+
+impl Storable for SeenState {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(Encode!(self).expect("encode SeenState"))
+    }
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        Decode!(&bytes, Self).expect("decode SeenState")
+    }
+    const BOUND: Bound = Bound::Bounded {
+        max_size: 96,
+        is_fixed_size: false,
+    };
+}
+
+/// Result of the synchronous seen-set claim (compare-and-set, no await within).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClaimResult {
+    /// The caller now owns the verification; use `created_at_time` for the mint.
+    Claimed { created_at_time: u64 },
+    /// A fresh claim is in progress by another call — return Pending, don't verify.
+    InProgress,
+    /// Already terminal — return this outcome idempotently.
+    AlreadyDone(SeenState),
+}
+
+/// A quarantined (uncreditable) deposit held for governance recovery.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq)]
+pub struct QuarantineRecord {
+    pub drops: Drops,
+    pub destination_tag: Option<u32>,
+    pub reason: String,
+    /// Set once resolved (refunded or attributed) — consumable exactly once.
+    pub resolved: bool,
+}
+
+impl Storable for QuarantineRecord {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(Encode!(self).expect("encode QuarantineRecord"))
+    }
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        Decode!(&bytes, Self).expect("decode QuarantineRecord")
+    }
+    const BOUND: Bound = Bound::Bounded {
+        max_size: 256,
+        is_fixed_size: false,
+    };
+}
+
 
 thread_local! {
     static MEMORY_MANAGER: RefCell<MemoryManager<DefaultMemoryImpl>> =
@@ -141,6 +232,30 @@ thread_local! {
             Runtime::default(),
         )
         .expect("init RUNTIME cell"),
+    );
+
+    static TALLIES: RefCell<StableCell<SupplyTally, Memory>> = RefCell::new(
+        StableCell::init(
+            MEMORY_MANAGER.with(|m| m.borrow().get(MEM_TALLIES)),
+            SupplyTally::default(),
+        )
+        .expect("init TALLIES cell"),
+    );
+
+    static EVENT_LOG: RefCell<StableLog<Event, Memory, Memory>> = RefCell::new(
+        StableLog::init(
+            MEMORY_MANAGER.with(|m| m.borrow().get(MEM_EVENTLOG_INDEX)),
+            MEMORY_MANAGER.with(|m| m.borrow().get(MEM_EVENTLOG_DATA)),
+        )
+        .expect("init EVENT_LOG"),
+    );
+
+    static SEEN: RefCell<StableBTreeMap<TxHash, SeenState, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORY_MANAGER.with(|m| m.borrow().get(MEM_SEEN))),
+    );
+
+    static QUARANTINE: RefCell<StableBTreeMap<TxHash, QuarantineRecord, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORY_MANAGER.with(|m| m.borrow().get(MEM_QUARANTINE))),
     );
 }
 
@@ -192,7 +307,28 @@ pub fn set_halted(halted: bool, reason: Option<String>) {
     let mut rt = runtime();
     rt.halted = halted;
     rt.halt_reason = if halted { reason } else { None };
+    if !halted {
+        rt.consecutive_breaches = 0; // resume clears the breach streak
+    }
     set_runtime(rt);
+}
+
+/// Record a reconcile breach; returns the new consecutive-breach count.
+pub fn record_breach() -> u32 {
+    let mut rt = runtime();
+    rt.consecutive_breaches = rt.consecutive_breaches.saturating_add(1);
+    let n = rt.consecutive_breaches;
+    set_runtime(rt);
+    n
+}
+
+/// Clear the breach streak after a clean reconcile cycle.
+pub fn clear_breaches() {
+    let mut rt = runtime();
+    if rt.consecutive_breaches != 0 {
+        rt.consecutive_breaches = 0;
+        set_runtime(rt);
+    }
 }
 
 /// The cached custody address + raw pubkey, if already resolved.
@@ -209,6 +345,147 @@ pub fn set_custody_cache(address: String, pubkey_hex: String) {
     let mut rt = runtime();
     rt.custody_address = Some(address);
     rt.custody_pubkey_hex = Some(pubkey_hex);
+    set_runtime(rt);
+}
+
+// ─── Event log + running tally ───────────────────────────────────────────────
+
+/// Append an audit event AND update the running tally in one step, so the two can
+/// never drift. The tally feeds the event-derived-supply leg of the reconcile.
+pub fn append_event(ev: Event) {
+    TALLIES.with(|t| {
+        let mut cur = *t.borrow().get();
+        events::apply(&mut cur, &ev);
+        t.borrow_mut().set(cur).expect("set TALLIES");
+    });
+    EVENT_LOG.with(|log| {
+        log.borrow().append(&ev).expect("append EVENT_LOG");
+    });
+}
+
+/// The running supply tally (incrementally maintained).
+pub fn tallies() -> SupplyTally {
+    TALLIES.with(|t| *t.borrow().get())
+}
+
+/// Number of audit events appended (for the dashboard).
+pub fn event_count() -> u64 {
+    EVENT_LOG.with(|log| log.borrow().len())
+}
+
+// ─── Seen-set (deposit exactly-once) ─────────────────────────────────────────
+
+/// Synchronous compare-and-set claim of a deposit hash. NO await occurs within, so
+/// two concurrent callers can never both claim. A fresh `Pending` blocks others; a
+/// stale claim (older than `stale_nanos`) is reclaimed, REUSING the original
+/// `created_at_time` so the idempotent mint still dedups across the retry.
+pub fn claim_deposit(hash: &TxHash, now_nanos: u64, stale_nanos: u64) -> ClaimResult {
+    SEEN.with(|s| {
+        let mut map = s.borrow_mut();
+        match map.get(hash) {
+            Some(SeenState::Pending {
+                since_nanos,
+                created_at_time,
+            }) => {
+                if now_nanos.saturating_sub(since_nanos) >= stale_nanos {
+                    map.insert(
+                        hash.clone(),
+                        SeenState::Pending {
+                            since_nanos: now_nanos,
+                            created_at_time,
+                        },
+                    );
+                    ClaimResult::Claimed { created_at_time }
+                } else {
+                    ClaimResult::InProgress
+                }
+            }
+            Some(done) => ClaimResult::AlreadyDone(done),
+            None => {
+                map.insert(
+                    hash.clone(),
+                    SeenState::Pending {
+                        since_nanos: now_nanos,
+                        created_at_time: now_nanos,
+                    },
+                );
+                ClaimResult::Claimed {
+                    created_at_time: now_nanos,
+                }
+            }
+        }
+    })
+}
+
+/// Write a deposit's terminal outcome (the idempotent terminal write).
+pub fn finish_deposit(hash: &TxHash, state: SeenState) {
+    SEEN.with(|s| {
+        s.borrow_mut().insert(hash.clone(), state);
+    });
+}
+
+/// Drop a claim so a later notify re-verifies (used when the tx isn't validated).
+pub fn release_deposit(hash: &TxHash) {
+    SEEN.with(|s| {
+        s.borrow_mut().remove(hash);
+    });
+}
+
+pub fn get_deposit(hash: &TxHash) -> Option<SeenState> {
+    SEEN.with(|s| s.borrow().get(hash))
+}
+
+// ─── Quarantine ──────────────────────────────────────────────────────────────
+
+pub fn insert_quarantine(hash: &TxHash, record: QuarantineRecord) {
+    QUARANTINE.with(|q| {
+        q.borrow_mut().insert(hash.clone(), record);
+    });
+}
+
+pub fn get_quarantine(hash: &TxHash) -> Option<QuarantineRecord> {
+    QUARANTINE.with(|q| q.borrow().get(hash))
+}
+
+/// Mark a quarantine record resolved exactly once; returns false if absent or
+/// already resolved (so it can never be both refunded and attributed).
+pub fn mark_quarantine_resolved(hash: &TxHash) -> bool {
+    QUARANTINE.with(|q| {
+        let mut map = q.borrow_mut();
+        match map.get(hash) {
+            Some(mut rec) if !rec.resolved => {
+                rec.resolved = true;
+                map.insert(hash.clone(), rec);
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+// ─── Rolling mint-cap window (Phase-1 risk control) ──────────────────────────
+
+/// Drops minted in the current window (0 if the window has expired). Read-only.
+pub fn minted_in_window(now_nanos: u64, window_secs: u64) -> Drops {
+    let rt = runtime();
+    let window_nanos = window_secs.saturating_mul(1_000_000_000);
+    if now_nanos.saturating_sub(rt.mint_window_start_nanos) >= window_nanos {
+        0
+    } else {
+        rt.minted_in_window
+    }
+}
+
+/// Record a successful mint against the rolling window, resetting it if expired.
+pub fn record_window_mint(now_nanos: u64, drops: Drops, window_secs: u64) {
+    let mut rt = runtime();
+    let window_nanos = window_secs.saturating_mul(1_000_000_000);
+    if now_nanos.saturating_sub(rt.mint_window_start_nanos) >= window_nanos {
+        rt.mint_window_start_nanos = now_nanos;
+        rt.minted_in_window = drops;
+    } else {
+        rt.minted_in_window = rt.minted_in_window.saturating_add(drops);
+    }
     set_runtime(rt);
 }
 
@@ -230,6 +507,9 @@ mod tests {
             mint_window_secs: 60,
             last_ledger_buffer: 75,
             max_tags_per_owner: 5,
+            operator_capital_drops: 1_000_000,
+            reconcile_tolerance_drops: 10,
+            reconcile_interval_secs: 0,
         };
         set_config(cfg.clone());
         assert_eq!(config(), cfg);

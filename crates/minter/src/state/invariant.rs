@@ -62,15 +62,23 @@ pub enum ReconcileVerdict {
 /// timing skew of an op that committed on one ledger but whose paired
 /// state/event is momentarily behind.
 pub fn reconcile(s: &ReconcileSnapshot, tolerance: Drops) -> ReconcileVerdict {
-    // 1. Safety floor: never under-backed (use the ledger as the supply source of
-    //    truth — it is what users can actually move).
-    let floor = s.operator_capital.saturating_add(s.ledger_supply);
-    if s.custody_balance < floor {
+    // Obligations custody MUST always cover: operator reserve + every ckXRP in
+    // existence + quarantined (held) deposits + ckXRP burned-but-not-yet-sent.
+    // `pending_mints` is XRP already in custody whose mint is imminent, so it makes
+    // custody *higher* — it is part of the surplus allowance, not the floor.
+    let obligations = s
+        .operator_capital
+        .saturating_add(s.ledger_supply)
+        .saturating_add(s.quarantined)
+        .saturating_add(s.owed_unsent_withdrawals);
+
+    // 1. Never under-backed (most dangerous).
+    if s.custody_balance < obligations {
         return ReconcileVerdict::UnderBacked {
-            shortfall: floor - s.custody_balance,
+            shortfall: obligations - s.custody_balance,
         };
     }
-    // 2. The two independent supply sources must agree.
+    // 2. The two independent supply sources must agree (torn-op detector).
     let (lo, hi) = if s.ledger_supply <= s.derived_supply {
         (s.ledger_supply, s.derived_supply)
     } else {
@@ -82,16 +90,11 @@ pub fn reconcile(s: &ReconcileSnapshot, tolerance: Drops) -> ReconcileVerdict {
             derived: s.derived_supply,
         };
     }
-    // 3. Unexplained surplus: custody beyond everything we can account for.
-    let expected = s
-        .operator_capital
-        .saturating_add(s.ledger_supply)
-        .saturating_add(s.pending_mints)
-        .saturating_add(s.quarantined)
-        .saturating_add(s.owed_unsent_withdrawals);
-    if s.custody_balance > expected.saturating_add(tolerance) {
+    // 3. Unexplained surplus: custody beyond obligations + the in-flight allowance.
+    let expected_max = obligations.saturating_add(s.pending_mints);
+    if s.custody_balance > expected_max.saturating_add(tolerance) {
         return ReconcileVerdict::UnexplainedSurplus {
-            surplus: s.custody_balance - expected,
+            surplus: s.custody_balance - expected_max,
         };
     }
     ReconcileVerdict::Ok
