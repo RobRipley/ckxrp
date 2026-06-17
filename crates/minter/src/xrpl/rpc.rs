@@ -467,8 +467,11 @@ pub fn parse_deposit_tx(body: &[u8]) -> Result<XrpTxOutcome, String> {
         .get("destination")
         .and_then(Value::as_str)
         .map(String::from);
-    let destination_tag =
-        as_u64(v.get("destination_tag").unwrap_or(&Value::Null)).map(|t| t as u32);
+    // Range-check rather than silently truncating: an out-of-u32 value (an honest
+    // rippled never emits one for an STUInt32 tag) maps to None -> quarantine,
+    // never wraps onto a different registered tag.
+    let destination_tag = as_u64(v.get("destination_tag").unwrap_or(&Value::Null))
+        .and_then(|t| u32::try_from(t).ok());
     let delivered = classify_delivered(v.get("delivered_amount"));
     Ok(XrpTxOutcome::Validated(ValidatedTx {
         ledger_index,

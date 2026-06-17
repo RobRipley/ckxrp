@@ -16,6 +16,14 @@ use crate::state::{self, Config};
 /// Halt after this many CONSECUTIVE breached reconcile cycles.
 pub const BREACH_HALT_THRESHOLD: u32 = 2;
 
+/// RAII guard releasing the reconcile single-flight slot on every exit path.
+struct ReconcileGuard;
+impl Drop for ReconcileGuard {
+    fn drop(&mut self) {
+        state::end_reconcile();
+    }
+}
+
 /// Run one reconcile cycle and act on the verdict. Returns the verdict.
 pub async fn reconcile_once(
     rippled: &impl RippledClient,
@@ -23,7 +31,19 @@ pub async fn reconcile_once(
     cfg: &Config,
     custody_address: &str,
 ) -> Result<ReconcileVerdict, String> {
+    // Single-flight: a stalled cycle must not overlap a new one (which would
+    // double-count breaches / double-halt). force_reconcile shares this guard.
+    if !state::try_begin_reconcile() {
+        return Err("reconcile already running".to_string());
+    }
+    let _guard = ReconcileGuard;
+
     let acct = rippled.account_info(custody_address).await?;
+    // Monotonic-ledger guard: skip a cycle whose validated ledger regressed below a
+    // prior one (a single-cluster lagging read), rather than reconcile stale data.
+    if !state::advance_reconcile_ledger(acct.ledger_index) {
+        return Err("reconcile skipped: validated ledger index regressed".to_string());
+    }
     let supply = ledger
         .total_supply()
         .await
@@ -49,9 +69,14 @@ pub async fn reconcile_once(
 /// Apply the reconcile policy: count breaches and auto-halt past the threshold.
 fn apply_verdict(verdict: &ReconcileVerdict) {
     match verdict {
-        ReconcileVerdict::Ok | ReconcileVerdict::UnexplainedSurplus { .. } => {
-            // Safe (over-backed at worst). Phase-1 surplus is expected/informational.
+        ReconcileVerdict::Ok => {
+            // A genuinely clean cycle clears the under-backing streak.
             state::clear_breaches();
+        }
+        ReconcileVerdict::UnexplainedSurplus { .. } => {
+            // Phase-1 surplus is informational, but do NOT clear the breach streak:
+            // custody flapping under-backed↔surplus must still trip the persistent
+            // halt (a surplus can mask a recurring shortfall — spec §7).
         }
         ReconcileVerdict::UnderBacked { shortfall } => {
             halt_if_persistent(format!("under-backed by {shortfall} drops"));
@@ -167,5 +192,65 @@ mod tests {
         assert_eq!(ok, ReconcileVerdict::Ok);
         assert_eq!(state::runtime().consecutive_breaches, 0);
         assert!(!state::is_halted());
+    }
+
+    #[test]
+    fn reconcile_skips_when_validated_ledger_regresses() {
+        // Review fix #9: a single-cluster lagging read must not reconcile stale data.
+        state::reset_for_test();
+        let cfg = Config::default();
+        let rippled = FakeRippled::new();
+        let ledger = FakeLedger::default();
+        ledger.set_supply(0);
+        rippled.set_account(acct(cfg.operator_capital_drops)); // ledger 9_000_000
+        assert!(block_on(reconcile_once(&rippled, &ledger, &cfg, CUSTODY)).is_ok());
+        // Ledger index regressed -> skip (Err), do not act on stale data.
+        rippled.set_account(XrpAccountInfo {
+            exists: true,
+            sequence: 1,
+            balance_drops: cfg.operator_capital_drops,
+            ledger_index: 8_000_000,
+        });
+        assert!(block_on(reconcile_once(&rippled, &ledger, &cfg, CUSTODY)).is_err());
+    }
+
+    #[test]
+    fn surplus_does_not_clear_the_underbacking_streak() {
+        // Review fix #8: an UnexplainedSurplus cycle must NOT reset the breach
+        // streak, so custody flapping under-backed<->surplus still halts.
+        state::reset_for_test();
+        let cfg = Config::default();
+        let rippled = FakeRippled::new();
+        let ledger = FakeLedger::default();
+        ledger.set_supply(0); // derived (post-reset) is 0 too, so the supply leg agrees
+                              // 1) Under-backed: custody 0 < operator reserve.
+        rippled.set_account(acct(0));
+        assert!(matches!(
+            block_on(reconcile_once(&rippled, &ledger, &cfg, CUSTODY)).unwrap(),
+            ReconcileVerdict::UnderBacked { .. }
+        ));
+        assert_eq!(state::runtime().consecutive_breaches, 1);
+        // 2) A surplus cycle: must leave the streak intact.
+        rippled.set_account(acct(cfg.operator_capital_drops + 10_000_000));
+        assert!(matches!(
+            block_on(reconcile_once(&rippled, &ledger, &cfg, CUSTODY)).unwrap(),
+            ReconcileVerdict::UnexplainedSurplus { .. }
+        ));
+        assert_eq!(
+            state::runtime().consecutive_breaches,
+            1,
+            "surplus must not reset the streak"
+        );
+        // 3) Under-backed again -> 2 consecutive -> auto-halt.
+        rippled.set_account(acct(0));
+        assert!(matches!(
+            block_on(reconcile_once(&rippled, &ledger, &cfg, CUSTODY)).unwrap(),
+            ReconcileVerdict::UnderBacked { .. }
+        ));
+        assert!(
+            state::is_halted(),
+            "persistent breach across a surplus halts"
+        );
+        state::set_halted(false, None);
     }
 }

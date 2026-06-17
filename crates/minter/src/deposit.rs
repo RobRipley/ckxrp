@@ -6,11 +6,22 @@
 //! durable terminal write. Policy (destination match, tag lookup, success/type
 //! checks) lives in the pure core; the parser only reports facts.
 
-use crate::clients::{LedgerClient, RippledClient};
+use crate::clients::{LedgerClient, LedgerError, RippledClient};
 use crate::state::events::Event;
 use crate::state::{self, ClaimResult, Config, QuarantineRecord, SeenState};
 use crate::types::{Drops, StorableAccount, TxHash};
 use crate::xrpl::rpc::{DeliveredAmount, ValidatedTx, XrpTxOutcome};
+
+/// Max concurrent deposit verifications (bounds verify-outcall cycle spend).
+pub const MAX_CONCURRENT_VERIFICATIONS: u32 = 20;
+
+/// RAII guard: decrements the in-flight verification counter on every exit path.
+struct VerifyGuard;
+impl Drop for VerifyGuard {
+    fn drop(&mut self) {
+        state::end_verification();
+    }
+}
 
 /// A claim older than this is treated as abandoned and may be reclaimed. Verify +
 /// mint complete in seconds; minutes of `Pending` means a trapped attempt.
@@ -237,6 +248,14 @@ pub async fn process_notify(
         ClaimResult::Claimed { created_at_time } => created_at_time,
     };
 
+    // Cycle-drain guard: bound concurrent verify outcalls. If we are at capacity,
+    // release the claim and tell the caller to retry later.
+    if !state::try_begin_verification(MAX_CONCURRENT_VERIFICATIONS) {
+        state::release_deposit(&hash);
+        return Ok(ProcessOutcome::Pending);
+    }
+    let _verify_guard = VerifyGuard; // decrements the in-flight count on any return
+
     // Verify (await). On RPC error, leave the claim Pending so a retry reuses
     // created_at_time, and surface the error.
     let outcome = match rippled.deposit_tx(hash.as_str()).await {
@@ -285,9 +304,20 @@ pub async fn process_notify(
                     ),
                 ));
             }
-            if state::minted_in_window(now_nanos, cfg.mint_window_secs).saturating_add(drops)
-                > cfg.max_mint_per_window_drops
-            {
+            // Re-check halt right before the commit (it may have flipped during the
+            // verify await). Leave the claim Pending for a clean post-resume retry.
+            if state::is_halted() {
+                state::release_deposit(&hash);
+                return Ok(ProcessOutcome::Pending);
+            }
+            // Reserve the rolling-window budget SYNCHRONOUSLY before the mint so
+            // concurrent in-flight mints cannot collectively exceed the cap.
+            if !state::try_reserve_window(
+                now_nanos,
+                drops,
+                cfg.mint_window_secs,
+                cfg.max_mint_per_window_drops,
+            ) {
                 return Ok(quarantine(
                     &hash,
                     drops,
@@ -296,22 +326,60 @@ pub async fn process_notify(
                     "exceeds per-window mint cap".to_string(),
                 ));
             }
-            // Idempotent mint. On failure: leave the claim Pending (created_at_time
-            // preserved) so a retry dedups; do NOT finish or release.
-            let block = ledger
+            // Idempotent mint.
+            match ledger
                 .mint(account, drops, deposit_memo(&hash), created_at_time)
                 .await
-                .map_err(|e| format!("mint failed: {e:?}"))?;
-            // FIRST trap-free action after the await: durable terminal write.
-            state::finish_deposit(&hash, SeenState::Minted { drops, block, tag });
-            state::append_event(Event::DepositMinted {
-                tx_hash: hash.0.clone(),
-                tag,
-                drops,
-                block,
-            });
-            state::record_window_mint(now_nanos, drops, cfg.mint_window_secs);
-            Ok(ProcessOutcome::Minted { block, drops })
+            {
+                Ok(block) => {
+                    // CAS terminal write: finalize + emit the event + keep the window
+                    // reservation ONLY if we still own the Pending claim. A
+                    // stale-reclaim duplicate (deduped by the ledger) finds Minted
+                    // and releases its duplicate reservation instead of double-
+                    // counting the tally (which would spuriously trip a halt).
+                    if state::finish_deposit_if_pending(
+                        &hash,
+                        SeenState::Minted { drops, block, tag },
+                    ) {
+                        state::append_event(Event::DepositMinted {
+                            tx_hash: hash.0.clone(),
+                            tag,
+                            drops,
+                            block,
+                        });
+                        Ok(ProcessOutcome::Minted { block, drops })
+                    } else {
+                        state::release_window(drops);
+                        match state::get_deposit(&hash) {
+                            Some(SeenState::Minted { drops, block, .. }) => {
+                                Ok(ProcessOutcome::Minted { block, drops })
+                            }
+                            _ => Ok(ProcessOutcome::Minted { block, drops }),
+                        }
+                    }
+                }
+                Err(LedgerError::TimestampOutOfWindow) => {
+                    // created_at_time aged out of the ledger dedup window — the mint
+                    // is definitively not applied and can never succeed under this
+                    // stale timestamp. Do NOT loop; route to quarantine (still
+                    // backed) for governance attribute-and-mint with a fresh time.
+                    state::release_window(drops);
+                    Ok(quarantine(
+                        &hash,
+                        drops,
+                        Some(tag),
+                        None,
+                        "mint timestamp aged out of ledger window; recover via governance"
+                            .to_string(),
+                    ))
+                }
+                Err(e) => {
+                    // Transient: release the reservation, leave the claim Pending
+                    // (created_at_time preserved) so a retry dedups. Do NOT finish.
+                    state::release_window(drops);
+                    Err(format!("mint failed: {e:?}"))
+                }
+            }
         }
     }
 }
@@ -850,5 +918,60 @@ mod tests {
             &test_cfg()
         ))
         .is_err());
+    }
+
+    #[test]
+    fn driver_quarantines_when_mint_timestamp_aged_out() {
+        // Review fix: a mint whose created_at_time aged out of the ledger's 24h
+        // dedup window must NOT loop forever on the stale timestamp — it routes to
+        // quarantine (still backed) for governance attribute-and-mint.
+        let (_a, tag) = register(46);
+        let h = hash64(9);
+        let rippled = FakeRippled::with_deposit_tx(vtx(
+            DeliveredAmount::Drops(2_000_000),
+            Some(tag),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        ));
+        let ledger = FakeLedger::default();
+        ledger.reject_mints_too_old();
+        let out = block_on(process_notify(
+            &rippled,
+            &ledger,
+            &h,
+            1_000,
+            CUSTODY,
+            &test_cfg(),
+        ))
+        .unwrap();
+        assert!(matches!(out, ProcessOutcome::Quarantined { .. }));
+        assert!(state::get_quarantine(&TxHash::normalized(&h)).is_some());
+        assert_eq!(ledger.supply(), 0, "aged-out mint never credited");
+    }
+
+    #[test]
+    fn finalize_cas_only_transitions_from_pending() {
+        // Review fix: the post-await terminal write is a CAS — a second (stale-
+        // reclaim) attempt must NOT re-finalize / re-emit the DepositMinted event.
+        let h = TxHash::normalized(&hash64(10));
+        let _ = state::claim_deposit(&h, 1, CLAIM_STALE_NANOS);
+        assert!(state::finish_deposit_if_pending(
+            &h,
+            SeenState::Minted {
+                drops: 5,
+                block: 1,
+                tag: 1
+            }
+        ));
+        // Already Minted -> a duplicate attempt's CAS returns false (no re-emit).
+        assert!(!state::finish_deposit_if_pending(
+            &h,
+            SeenState::Minted {
+                drops: 5,
+                block: 2,
+                tag: 1
+            }
+        ));
     }
 }

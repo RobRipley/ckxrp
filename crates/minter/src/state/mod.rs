@@ -135,6 +135,12 @@ pub struct Runtime {
     pub next_withdrawal_id: u64,
     /// ckXRP burned but not yet delivered (the invariant's owed-unsent term).
     pub owed_drops: Drops,
+    /// In-flight deposit verifications (cap to bound cycle-drain via the outcall).
+    pub verifications_in_flight: u32,
+    /// True while a reconcile cycle is running (single-flight guard).
+    pub reconcile_running: bool,
+    /// Highest validated ledger index a reconcile has run at (monotonic guard).
+    pub last_reconcile_ledger_index: u32,
 }
 
 impl Storable for Runtime {
@@ -563,28 +569,113 @@ pub fn reopen_quarantine(hash: &TxHash) {
 
 // ─── Rolling mint-cap window (Phase-1 risk control) ──────────────────────────
 
-/// Drops minted in the current window (0 if the window has expired). Read-only.
-pub fn minted_in_window(now_nanos: u64, window_secs: u64) -> Drops {
-    let rt = runtime();
+/// Atomically reserve `drops` against the rolling window BEFORE the mint await
+/// (so concurrent in-flight mints cannot collectively exceed the cap — the
+/// read-check-then-record-after-await TOCTOU the review flagged). Resets the
+/// window if expired. Returns false (reserving nothing) if it would exceed `max`.
+pub fn try_reserve_window(now_nanos: u64, drops: Drops, window_secs: u64, max: Drops) -> bool {
+    let mut rt = runtime();
     let window_nanos = window_secs.saturating_mul(1_000_000_000);
-    if now_nanos.saturating_sub(rt.mint_window_start_nanos) >= window_nanos {
+    let in_window = if now_nanos.saturating_sub(rt.mint_window_start_nanos) >= window_nanos {
         0
     } else {
         rt.minted_in_window
+    };
+    if in_window.saturating_add(drops) > max {
+        return false;
     }
-}
-
-/// Record a successful mint against the rolling window, resetting it if expired.
-pub fn record_window_mint(now_nanos: u64, drops: Drops, window_secs: u64) {
-    let mut rt = runtime();
-    let window_nanos = window_secs.saturating_mul(1_000_000_000);
-    if now_nanos.saturating_sub(rt.mint_window_start_nanos) >= window_nanos {
+    if in_window == 0 {
         rt.mint_window_start_nanos = now_nanos;
         rt.minted_in_window = drops;
     } else {
-        rt.minted_in_window = rt.minted_in_window.saturating_add(drops);
+        rt.minted_in_window = in_window.saturating_add(drops);
     }
     set_runtime(rt);
+    true
+}
+
+/// Release a window reservation (a redundant concurrent attempt, or a failed mint).
+pub fn release_window(drops: Drops) {
+    let mut rt = runtime();
+    rt.minted_in_window = rt.minted_in_window.saturating_sub(drops);
+    set_runtime(rt);
+}
+
+/// CAS terminal write: transition `hash` to `new_state` ONLY if it is still
+/// `Pending` (i.e. this attempt still owns the claim). Returns true if it
+/// transitioned — so the caller appends the `DepositMinted` event / records the
+/// mint exactly once, even when a stale-reclaim ran a duplicate (deduped) mint.
+pub fn finish_deposit_if_pending(hash: &TxHash, new_state: SeenState) -> bool {
+    SEEN.with(|s| {
+        let mut map = s.borrow_mut();
+        match map.get(hash) {
+            Some(SeenState::Pending { .. }) => {
+                map.insert(hash.clone(), new_state);
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+// ─── In-flight verification cap (cycle-drain guard) ──────────────────────────
+
+/// Try to begin a deposit verification; returns false if `max` are already in
+/// flight (bounds concurrent verify outcalls so they can't bleed cycles).
+pub fn try_begin_verification(max: u32) -> bool {
+    let mut rt = runtime();
+    if rt.verifications_in_flight >= max {
+        false
+    } else {
+        rt.verifications_in_flight += 1;
+        set_runtime(rt);
+        true
+    }
+}
+
+pub fn end_verification() {
+    let mut rt = runtime();
+    if rt.verifications_in_flight > 0 {
+        rt.verifications_in_flight -= 1;
+        set_runtime(rt);
+    }
+}
+
+// ─── Reconcile single-flight + monotonic-ledger guard ────────────────────────
+
+/// Claim the reconcile single-flight slot (no overlapping cycles double-counting
+/// breaches). Returns false if a cycle is already running.
+pub fn try_begin_reconcile() -> bool {
+    let mut rt = runtime();
+    if rt.reconcile_running {
+        false
+    } else {
+        rt.reconcile_running = true;
+        set_runtime(rt);
+        true
+    }
+}
+
+pub fn end_reconcile() {
+    let mut rt = runtime();
+    if rt.reconcile_running {
+        rt.reconcile_running = false;
+        set_runtime(rt);
+    }
+}
+
+/// Enforce monotonic non-decreasing reconcile ledger index: returns false (and
+/// does nothing) if `ledger_index` regressed below the last reconcile; otherwise
+/// records it and returns true.
+pub fn advance_reconcile_ledger(ledger_index: u32) -> bool {
+    let mut rt = runtime();
+    if ledger_index < rt.last_reconcile_ledger_index {
+        false
+    } else {
+        rt.last_reconcile_ledger_index = ledger_index;
+        set_runtime(rt);
+        true
+    }
 }
 
 // ─── Withdrawals + sequence + single-in-flight serialization ─────────────────

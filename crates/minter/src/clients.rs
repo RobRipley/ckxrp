@@ -39,6 +39,10 @@ pub enum LedgerError {
     Transfer(String),
     /// The inter-canister call itself failed (rejection).
     Call(String),
+    /// `created_at_time` fell outside the ledger's dedup window (`TooOld` /
+    /// `CreatedInFuture`). The op is definitively NOT applied — a retry under the
+    /// same (now-stale) timestamp can never succeed and must NOT silently loop.
+    TimestampOutOfWindow,
 }
 
 /// Reads/writes against a rippled node.
@@ -173,6 +177,9 @@ impl LedgerClient for RealLedger {
         match res {
             Ok(block) => Ok(nat_to_u64(&block)),
             Err(TransferError::Duplicate { duplicate_of }) => Ok(nat_to_u64(&duplicate_of)),
+            Err(TransferError::TooOld) | Err(TransferError::CreatedInFuture { .. }) => {
+                Err(LedgerError::TimestampOutOfWindow)
+            }
             Err(e) => Err(LedgerError::Transfer(format!("{e:?}"))),
         }
     }
@@ -206,6 +213,9 @@ impl LedgerClient for RealLedger {
         match res {
             Ok(block) => Ok(nat_to_u64(&block)),
             Err(TransferFromError::Duplicate { duplicate_of }) => Ok(nat_to_u64(&duplicate_of)),
+            Err(TransferFromError::TooOld) | Err(TransferFromError::CreatedInFuture { .. }) => {
+                Err(LedgerError::TimestampOutOfWindow)
+            }
             Err(e) => Err(LedgerError::Transfer(format!("{e:?}"))),
         }
     }
@@ -323,6 +333,7 @@ pub mod fakes {
         pub mint_calls: RefCell<u64>,
         pub burn_calls: RefCell<u64>,
         fail_next_mint: RefCell<bool>,
+        too_old_mint: RefCell<bool>,
     }
 
     impl Default for FakeLedger {
@@ -335,6 +346,7 @@ pub mod fakes {
                 mint_calls: RefCell::new(0),
                 burn_calls: RefCell::new(0),
                 fail_next_mint: RefCell::new(false),
+                too_old_mint: RefCell::new(false),
             }
         }
     }
@@ -348,6 +360,11 @@ pub mod fakes {
         }
         pub fn fail_next_mint(&self) {
             *self.fail_next_mint.borrow_mut() = true;
+        }
+        /// All subsequent mints fail with TimestampOutOfWindow (the 24h dedup-window
+        /// edge).
+        pub fn reject_mints_too_old(&self) {
+            *self.too_old_mint.borrow_mut() = true;
         }
         pub fn mint_count(&self) -> u64 {
             *self.mint_calls.borrow()
@@ -369,6 +386,9 @@ pub mod fakes {
             _cat: u64,
         ) -> Result<u64, LedgerError> {
             *self.mint_calls.borrow_mut() += 1;
+            if *self.too_old_mint.borrow() {
+                return Err(LedgerError::TimestampOutOfWindow);
+            }
             if *self.fail_next_mint.borrow() {
                 *self.fail_next_mint.borrow_mut() = false;
                 return Err(LedgerError::Transfer("induced failure".into()));
