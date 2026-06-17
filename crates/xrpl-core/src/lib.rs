@@ -23,8 +23,7 @@ pub mod sign;
 
 pub use address::{
     account_id_from_classic_address, account_id_from_ed25519_pubkey,
-    classic_address_from_account_id, classic_address_from_ed25519_pubkey,
-    is_valid_classic_address,
+    classic_address_from_account_id, classic_address_from_ed25519_pubkey, is_valid_classic_address,
 };
 pub use codec::{serialize_signed, serialize_unsigned, Payment};
 pub use sign::{ed25519_signing_pubkey, signing_message, tx_hash};

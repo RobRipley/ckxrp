@@ -182,7 +182,10 @@ mod tests {
                 drops: 500_000,
                 block: 2,
             },
-            Event::WithdrawalRequested { id: 1, amount: 300_000 },
+            Event::WithdrawalRequested {
+                id: 1,
+                amount: 300_000,
+            },
             Event::BurnAccepted {
                 id: 1,
                 amount: 300_000,

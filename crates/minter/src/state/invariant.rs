@@ -133,7 +133,11 @@ mod tests {
             reconcile(&s, 0),
             ReconcileVerdict::UnderBacked { shortfall: 1 }
         );
-        assert!(!is_backed(s.custody_balance, s.operator_capital, s.ledger_supply));
+        assert!(!is_backed(
+            s.custody_balance,
+            s.operator_capital,
+            s.ledger_supply
+        ));
     }
 
     #[test]
@@ -164,8 +168,8 @@ mod tests {
     fn supply_sources_must_agree() {
         let mut s = base();
         s.derived_supply = 9_000_000; // event log says less than the ledger
-        // custody (11M) still ≥ operator(1M)+ledger(10M)=11M, so not under-backed;
-        // the mismatch is what fires.
+                                      // custody (11M) still ≥ operator(1M)+ledger(10M)=11M, so not under-backed;
+                                      // the mismatch is what fires.
         assert_eq!(
             reconcile(&s, 0),
             ReconcileVerdict::SupplyMismatch {

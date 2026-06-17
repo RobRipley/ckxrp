@@ -26,8 +26,10 @@ pub struct ReserveState {
 impl ReserveState {
     /// Required reserve = base + owner_count * increment.
     pub fn required(&self) -> Drops {
-        self.base_reserve
-            .saturating_add(self.owner_reserve_inc.saturating_mul(u128::from(self.owner_count)))
+        self.base_reserve.saturating_add(
+            self.owner_reserve_inc
+                .saturating_mul(u128::from(self.owner_count)),
+        )
     }
 }
 
@@ -51,6 +53,38 @@ pub trait RippledClient {
     async fn reserve_base(&self) -> Result<Drops, String>;
     /// Submit a signed tx blob; returns the node-reported hash on acceptance.
     async fn submit(&self, tx_blob_hex: &str) -> Result<String, String>;
+}
+
+/// Threshold-Ed25519 custody key operations (derive the custody address; sign a
+/// prepared `STX\0 ‖ blob` message). A trait so the withdraw signer unit-tests
+/// without the management canister.
+pub trait ThresholdSigner {
+    /// Derive the custody (raw 32-byte pubkey, classic address).
+    async fn custody(&self) -> Result<([u8; 32], String), String>;
+    /// Sign `message` (the `STX\0 ‖ unsigned_blob`), returning the 64-byte sig.
+    async fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, String>;
+}
+
+/// Production signer over `xrpl::ted25519` + the management canister.
+pub struct RealSigner {
+    pub custody_index: u32,
+}
+
+impl ThresholdSigner for RealSigner {
+    async fn custody(&self) -> Result<([u8; 32], String), String> {
+        let path = crate::xrpl::ted25519::custody_derivation_path(
+            crate::xrpl::config::XRP_CHAIN_ID,
+            self.custody_index,
+        );
+        crate::xrpl::ted25519::derive_xrp_address(path).await
+    }
+    async fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, String> {
+        let path = crate::xrpl::ted25519::custody_derivation_path(
+            crate::xrpl::config::XRP_CHAIN_ID,
+            self.custody_index,
+        );
+        crate::xrpl::ted25519::sign_message(message, path).await
+    }
 }
 
 /// Mint/burn/supply against the ckXRP ICRC ledger.
@@ -191,6 +225,34 @@ pub mod fakes {
     use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;
+
+    /// A fake threshold signer: a fixed pubkey (its address derived consistently)
+    /// and a deterministic dummy signature. Sufficient to exercise the withdraw
+    /// driver's flow (real signing is golden-vector-tested in `xrpl-core`).
+    pub struct FakeSigner {
+        pub pubkey: [u8; 32],
+    }
+
+    impl Default for FakeSigner {
+        fn default() -> Self {
+            FakeSigner { pubkey: [7u8; 32] }
+        }
+    }
+
+    impl FakeSigner {
+        pub fn address(&self) -> String {
+            xrpl_core::classic_address_from_ed25519_pubkey(&self.pubkey)
+        }
+    }
+
+    impl ThresholdSigner for FakeSigner {
+        async fn custody(&self) -> Result<([u8; 32], String), String> {
+            Ok((self.pubkey, self.address()))
+        }
+        async fn sign(&self, _message: Vec<u8>) -> Result<Vec<u8>, String> {
+            Ok(vec![0xab; 64])
+        }
+    }
 
     /// A programmable rippled. Set the result each call should return.
     pub struct FakeRippled {
@@ -333,7 +395,8 @@ pub mod fakes {
             }
             let b = self.next();
             self.burned.borrow_mut().insert(memo, b);
-            *self.supply.borrow_mut() = self.supply.borrow().saturating_sub(drops);
+            let new_supply = self.supply.borrow().saturating_sub(drops);
+            *self.supply.borrow_mut() = new_supply;
             Ok(b)
         }
 

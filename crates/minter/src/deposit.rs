@@ -249,7 +249,11 @@ pub async fn process_notify(
         DepositDecision::Quarantine { drops, tag, reason } => {
             Ok(quarantine(&hash, drops, tag, reason))
         }
-        DepositDecision::Credit { account, drops, tag } => {
+        DepositDecision::Credit {
+            account,
+            drops,
+            tag,
+        } => {
             // Phase-1 mint caps: an over-cap deposit is held for governance review,
             // never auto-minted (single-cluster-trust risk control).
             if drops > cfg.max_mint_per_tx_drops {
@@ -257,7 +261,10 @@ pub async fn process_notify(
                     &hash,
                     drops,
                     Some(tag),
-                    format!("exceeds per-tx mint cap ({drops} > {})", cfg.max_mint_per_tx_drops),
+                    format!(
+                        "exceeds per-tx mint cap ({drops} > {})",
+                        cfg.max_mint_per_tx_drops
+                    ),
                 ));
             }
             if state::minted_in_window(now_nanos, cfg.mint_window_secs).saturating_add(drops)
@@ -313,7 +320,12 @@ mod tests {
         XrpTxOutcome::Validated(ValidatedTx {
             ledger_index: 9_000_000,
             succeeded,
-            engine_result: if succeeded { "tesSUCCESS" } else { "tecPATH_DRY" }.to_string(),
+            engine_result: if succeeded {
+                "tesSUCCESS"
+            } else {
+                "tecPATH_DRY"
+            }
+            .to_string(),
             transaction_type: ttype.to_string(),
             destination: destination.map(String::from),
             destination_tag: tag,
@@ -340,7 +352,13 @@ mod tests {
 
     #[test]
     fn credits_delivered_amount_to_registered_tag() {
-        let tx = vtx(DeliveredAmount::Drops(2_000_000), Some(5), Some(CUSTODY), "Payment", true);
+        let tx = vtx(
+            DeliveredAmount::Drops(2_000_000),
+            Some(5),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        );
         assert_eq!(
             decide_deposit(CUSTODY, lookup, 100_000, tx),
             DepositDecision::Credit {
@@ -355,7 +373,13 @@ mod tests {
     fn partial_payment_credits_only_delivered() {
         // The trap: Amount would have been huge, but only 1 drop was delivered.
         // (Amount isn't even available to this function — delivered is all we see.)
-        let tx = vtx(DeliveredAmount::Drops(1), Some(5), Some(CUSTODY), "Payment", true);
+        let tx = vtx(
+            DeliveredAmount::Drops(1),
+            Some(5),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        );
         // 1 drop < min, so it quarantines rather than crediting — but crucially it
         // never credits a large Amount.
         assert_eq!(
@@ -370,7 +394,13 @@ mod tests {
 
     #[test]
     fn rejects_failed_tx() {
-        let tx = vtx(DeliveredAmount::Drops(2_000_000), Some(5), Some(CUSTODY), "Payment", false);
+        let tx = vtx(
+            DeliveredAmount::Drops(2_000_000),
+            Some(5),
+            Some(CUSTODY),
+            "Payment",
+            false,
+        );
         assert!(matches!(
             decide_deposit(CUSTODY, lookup, 0, tx),
             DepositDecision::Reject { .. }
@@ -379,7 +409,13 @@ mod tests {
 
     #[test]
     fn rejects_non_payment() {
-        let tx = vtx(DeliveredAmount::Drops(2_000_000), Some(5), Some(CUSTODY), "AccountSet", true);
+        let tx = vtx(
+            DeliveredAmount::Drops(2_000_000),
+            Some(5),
+            Some(CUSTODY),
+            "AccountSet",
+            true,
+        );
         assert!(matches!(
             decide_deposit(CUSTODY, lookup, 0, tx),
             DepositDecision::Reject { .. }
@@ -388,7 +424,13 @@ mod tests {
 
     #[test]
     fn rejects_wrong_destination() {
-        let tx = vtx(DeliveredAmount::Drops(2_000_000), Some(5), Some("rSomeoneElse"), "Payment", true);
+        let tx = vtx(
+            DeliveredAmount::Drops(2_000_000),
+            Some(5),
+            Some("rSomeoneElse"),
+            "Payment",
+            true,
+        );
         assert!(matches!(
             decide_deposit(CUSTODY, lookup, 0, tx),
             DepositDecision::Reject { .. }
@@ -403,12 +445,24 @@ mod tests {
 
     #[test]
     fn rejects_issued_currency_and_absent_delivered() {
-        let iou = vtx(DeliveredAmount::IssuedCurrency, Some(5), Some(CUSTODY), "Payment", true);
+        let iou = vtx(
+            DeliveredAmount::IssuedCurrency,
+            Some(5),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        );
         assert!(matches!(
             decide_deposit(CUSTODY, lookup, 0, iou),
             DepositDecision::Reject { .. }
         ));
-        let absent = vtx(DeliveredAmount::Absent, Some(5), Some(CUSTODY), "Payment", true);
+        let absent = vtx(
+            DeliveredAmount::Absent,
+            Some(5),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        );
         assert!(matches!(
             decide_deposit(CUSTODY, lookup, 0, absent),
             DepositDecision::Reject { .. }
@@ -417,7 +471,13 @@ mod tests {
 
     #[test]
     fn quarantines_unavailable_delivered() {
-        let tx = vtx(DeliveredAmount::Unavailable, Some(5), Some(CUSTODY), "Payment", true);
+        let tx = vtx(
+            DeliveredAmount::Unavailable,
+            Some(5),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        );
         assert_eq!(
             decide_deposit(CUSTODY, lookup, 0, tx),
             DepositDecision::Quarantine {
@@ -430,26 +490,56 @@ mod tests {
 
     #[test]
     fn quarantines_missing_zero_and_unknown_tag() {
-        let missing = vtx(DeliveredAmount::Drops(2_000_000), None, Some(CUSTODY), "Payment", true);
+        let missing = vtx(
+            DeliveredAmount::Drops(2_000_000),
+            None,
+            Some(CUSTODY),
+            "Payment",
+            true,
+        );
         assert!(matches!(
             decide_deposit(CUSTODY, lookup, 0, missing),
-            DepositDecision::Quarantine { drops: 2_000_000, .. }
+            DepositDecision::Quarantine {
+                drops: 2_000_000,
+                ..
+            }
         ));
-        let zero = vtx(DeliveredAmount::Drops(2_000_000), Some(0), Some(CUSTODY), "Payment", true);
+        let zero = vtx(
+            DeliveredAmount::Drops(2_000_000),
+            Some(0),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        );
         assert!(matches!(
             decide_deposit(CUSTODY, lookup, 0, zero),
             DepositDecision::Quarantine { .. }
         ));
-        let unknown = vtx(DeliveredAmount::Drops(2_000_000), Some(999), Some(CUSTODY), "Payment", true);
+        let unknown = vtx(
+            DeliveredAmount::Drops(2_000_000),
+            Some(999),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        );
         assert!(matches!(
             decide_deposit(CUSTODY, lookup, 0, unknown),
-            DepositDecision::Quarantine { drops: 2_000_000, .. }
+            DepositDecision::Quarantine {
+                drops: 2_000_000,
+                ..
+            }
         ));
     }
 
     #[test]
     fn quarantines_below_minimum() {
-        let tx = vtx(DeliveredAmount::Drops(50_000), Some(5), Some(CUSTODY), "Payment", true);
+        let tx = vtx(
+            DeliveredAmount::Drops(50_000),
+            Some(5),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        );
         assert!(matches!(
             decide_deposit(CUSTODY, lookup, 100_000, tx),
             DepositDecision::Quarantine { drops: 50_000, .. }
@@ -513,13 +603,30 @@ mod tests {
             true,
         ));
         let ledger = FakeLedger::default();
-        let out = block_on(process_notify(&rippled, &ledger, &h, 1_000, CUSTODY, &test_cfg())).unwrap();
-        assert!(matches!(out, ProcessOutcome::Minted { drops: 2_000_000, .. }));
+        let out = block_on(process_notify(
+            &rippled,
+            &ledger,
+            &h,
+            1_000,
+            CUSTODY,
+            &test_cfg(),
+        ))
+        .unwrap();
+        assert!(matches!(
+            out,
+            ProcessOutcome::Minted {
+                drops: 2_000_000,
+                ..
+            }
+        ));
         assert_eq!(ledger.supply(), 2_000_000);
         assert_eq!(ledger.mint_count(), 1);
         assert!(matches!(
             state::get_deposit(&TxHash::normalized(&h)),
-            Some(SeenState::Minted { drops: 2_000_000, .. })
+            Some(SeenState::Minted {
+                drops: 2_000_000,
+                ..
+            })
         ));
     }
 
@@ -574,7 +681,11 @@ mod tests {
         let later = 1_000 + CLAIM_STALE_NANOS + 1;
         let ok = block_on(process_notify(&rippled, &ledger, &h, later, CUSTODY, &cfg)).unwrap();
         assert!(matches!(ok, ProcessOutcome::Minted { .. }));
-        assert_eq!(ledger.supply(), 2_000_000, "minted exactly once across the retry");
+        assert_eq!(
+            ledger.supply(),
+            2_000_000,
+            "minted exactly once across the retry"
+        );
     }
 
     #[test]
@@ -605,7 +716,11 @@ mod tests {
         let later = 1_000 + CLAIM_STALE_NANOS + 1;
         let out = block_on(process_notify(&rippled, &ledger, &h, later, CUSTODY, &cfg)).unwrap();
         assert!(matches!(out, ProcessOutcome::Minted { .. }));
-        assert_eq!(ledger.supply(), 2_000_000, "idempotent: supply rose only once");
+        assert_eq!(
+            ledger.supply(),
+            2_000_000,
+            "idempotent: supply rose only once"
+        );
     }
 
     #[test]
@@ -619,8 +734,15 @@ mod tests {
             true,
         ));
         let ledger = FakeLedger::default();
-        let out =
-            block_on(process_notify(&rippled, &ledger, &h, 1_000, CUSTODY, &test_cfg())).unwrap();
+        let out = block_on(process_notify(
+            &rippled,
+            &ledger,
+            &h,
+            1_000,
+            CUSTODY,
+            &test_cfg(),
+        ))
+        .unwrap();
         assert!(matches!(out, ProcessOutcome::Quarantined { .. }));
         assert_eq!(ledger.mint_count(), 0);
         assert!(state::get_quarantine(&TxHash::normalized(&h)).is_some());
@@ -638,8 +760,15 @@ mod tests {
             true,
         ));
         let ledger = FakeLedger::default();
-        let out =
-            block_on(process_notify(&rippled, &ledger, &h, 1_000, CUSTODY, &test_cfg())).unwrap();
+        let out = block_on(process_notify(
+            &rippled,
+            &ledger,
+            &h,
+            1_000,
+            CUSTODY,
+            &test_cfg(),
+        ))
+        .unwrap();
         assert!(matches!(out, ProcessOutcome::Rejected { .. }));
         assert_eq!(ledger.mint_count(), 0);
     }
@@ -649,8 +778,15 @@ mod tests {
         let h = hash64(7);
         let rippled = FakeRippled::with_deposit_tx(XrpTxOutcome::Pending);
         let ledger = FakeLedger::default();
-        let out =
-            block_on(process_notify(&rippled, &ledger, &h, 1_000, CUSTODY, &test_cfg())).unwrap();
+        let out = block_on(process_notify(
+            &rippled,
+            &ledger,
+            &h,
+            1_000,
+            CUSTODY,
+            &test_cfg(),
+        ))
+        .unwrap();
         assert_eq!(out, ProcessOutcome::Pending);
         // Claim released so a later notify re-verifies cleanly.
         assert!(state::get_deposit(&TxHash::normalized(&h)).is_none());
@@ -672,13 +808,25 @@ mod tests {
         let ledger = FakeLedger::default();
         let out = block_on(process_notify(&rippled, &ledger, &h, 1_000, CUSTODY, &cfg)).unwrap();
         assert!(matches!(out, ProcessOutcome::Quarantined { .. }));
-        assert_eq!(ledger.mint_count(), 0, "over-cap deposits are not auto-minted");
+        assert_eq!(
+            ledger.mint_count(),
+            0,
+            "over-cap deposits are not auto-minted"
+        );
     }
 
     #[test]
     fn driver_rejects_malformed_hash() {
         let rippled = FakeRippled::with_deposit_tx(XrpTxOutcome::Pending);
         let ledger = FakeLedger::default();
-        assert!(block_on(process_notify(&rippled, &ledger, "deadbeef", 1, CUSTODY, &test_cfg())).is_err());
+        assert!(block_on(process_notify(
+            &rippled,
+            &ledger,
+            "deadbeef",
+            1,
+            CUSTODY,
+            &test_cfg()
+        ))
+        .is_err());
     }
 }

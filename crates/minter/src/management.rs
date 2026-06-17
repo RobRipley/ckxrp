@@ -34,11 +34,11 @@ pub async fn reconcile_once(
         operator_capital: cfg.operator_capital_drops,
         ledger_supply: supply,
         derived_supply: t.derived_supply(),
-        // P3 tracks in-flight mints/owed-withdrawals precisely; in P2 there are no
-        // withdrawals and the mint window is transient.
+        // The mint window is transient; pending is negligible at a quiescent
+        // snapshot. owed-unsent is tracked precisely as withdrawals burn/deliver.
         pending_mints: 0,
         quarantined: t.quarantined,
-        owed_unsent_withdrawals: 0,
+        owed_unsent_withdrawals: state::owed_drops(),
         ledger_index: acct.ledger_index,
     };
     let verdict = reconcile(&snapshot, cfg.reconcile_tolerance_drops);
@@ -136,7 +136,7 @@ mod tests {
         rippled.set_account(acct(0)); // custody empty -> definitely under-backed
         let ledger = FakeLedger::default();
         ledger.set_supply(10_000_000); // 10 XRP supply, 0 backing
-        // First breach: not yet halted.
+                                       // First breach: not yet halted.
         let v1 = block_on(reconcile_once(&rippled, &ledger, &cfg, CUSTODY)).unwrap();
         assert!(matches!(v1, ReconcileVerdict::UnderBacked { .. }));
         assert!(!state::is_halted(), "one transient breach must not halt");
@@ -160,7 +160,9 @@ mod tests {
         rippled.set_account(acct(0));
         let _ = block_on(reconcile_once(&rippled, &ledger, &cfg, CUSTODY)).unwrap();
         // ...then a clean cycle resets the streak, so the next breach starts over.
-        rippled.set_account(acct(cfg.operator_capital_drops + t.derived_supply() + t.quarantined));
+        rippled.set_account(acct(
+            cfg.operator_capital_drops + t.derived_supply() + t.quarantined,
+        ));
         let ok = block_on(reconcile_once(&rippled, &ledger, &cfg, CUSTODY)).unwrap();
         assert_eq!(ok, ReconcileVerdict::Ok);
         assert_eq!(state::runtime().consecutive_breaches, 0);

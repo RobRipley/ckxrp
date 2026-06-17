@@ -101,10 +101,7 @@ mod tests {
         assert_eq!(StorableAccount::from_bytes(bytes), a);
 
         let none_sub = StorableAccount::new(Principal::anonymous(), None);
-        assert_eq!(
-            StorableAccount::from_bytes(none_sub.to_bytes()),
-            none_sub
-        );
+        assert_eq!(StorableAccount::from_bytes(none_sub.to_bytes()), none_sub);
     }
 
     #[test]

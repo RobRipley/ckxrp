@@ -96,7 +96,8 @@ mod tests {
 
     fn kat_payment() -> (Payment, serde_json::Value) {
         let v: serde_json::Value = serde_json::from_str(KAT).unwrap();
-        let acct = account_id_from_classic_address(v["payment"]["account"].as_str().unwrap()).unwrap();
+        let acct =
+            account_id_from_classic_address(v["payment"]["account"].as_str().unwrap()).unwrap();
         let dest =
             account_id_from_classic_address(v["payment"]["destination"].as_str().unwrap()).unwrap();
         let spk = hex::decode(v["keypair"]["signing_pubkey_hex"].as_str().unwrap()).unwrap();
@@ -201,9 +202,9 @@ mod tests {
             }
             out.push((type_code, field_code));
             let len = match type_code {
-                1 => 2,    // UInt16
-                2 => 4,    // UInt32
-                6 => 8,    // native XRP Amount (an IOU would be 48; we never emit IOU)
+                1 => 2, // UInt16
+                2 => 4, // UInt32
+                6 => 8, // native XRP Amount (an IOU would be 48; we never emit IOU)
                 7 | 8 => {
                     // Blob / AccountID: VL length-prefixed (len ≤ 192 -> one byte).
                     let l = blob[i] as usize;
@@ -229,19 +230,49 @@ mod tests {
         let ids = walk_field_ids(&serialize_unsigned(&p));
         assert_eq!(
             ids,
-            vec![(1, 2), (2, 4), (2, 14), (2, 27), (6, 1), (6, 8), (7, 3), (8, 1), (8, 3)],
+            vec![
+                (1, 2),
+                (2, 4),
+                (2, 14),
+                (2, 27),
+                (6, 1),
+                (6, 8),
+                (7, 3),
+                (8, 1),
+                (8, 3)
+            ],
             "unsigned (tagged) canonical field order"
         );
-        assert!(ids.windows(2).all(|w| w[0] < w[1]), "fields strictly ascending");
+        assert!(
+            ids.windows(2).all(|w| w[0] < w[1]),
+            "fields strictly ascending"
+        );
         // The two fields that would make a withdrawal under-deliver native XRP.
-        assert!(!ids.contains(&(2, 2)), "no Flags field (partial-payment guard)");
-        assert!(!ids.contains(&(6, 9)), "no SendMax field (partial-payment guard)");
+        assert!(
+            !ids.contains(&(2, 2)),
+            "no Flags field (partial-payment guard)"
+        );
+        assert!(
+            !ids.contains(&(6, 9)),
+            "no SendMax field (partial-payment guard)"
+        );
 
         // Signed form inserts TxnSignature (7,4) between SigningPubKey and Account.
         let signed_ids = walk_field_ids(&serialize_signed(&p, &[0u8; 64]));
         assert_eq!(
             signed_ids,
-            vec![(1, 2), (2, 4), (2, 14), (2, 27), (6, 1), (6, 8), (7, 3), (7, 4), (8, 1), (8, 3)],
+            vec![
+                (1, 2),
+                (2, 4),
+                (2, 14),
+                (2, 27),
+                (6, 1),
+                (6, 8),
+                (7, 3),
+                (7, 4),
+                (8, 1),
+                (8, 3)
+            ],
             "signed (tagged) canonical field order"
         );
         assert!(
@@ -253,7 +284,16 @@ mod tests {
         p.destination_tag = None;
         assert_eq!(
             walk_field_ids(&serialize_unsigned(&p)),
-            vec![(1, 2), (2, 4), (2, 27), (6, 1), (6, 8), (7, 3), (8, 1), (8, 3)],
+            vec![
+                (1, 2),
+                (2, 4),
+                (2, 27),
+                (6, 1),
+                (6, 8),
+                (7, 3),
+                (8, 1),
+                (8, 3)
+            ],
             "unsigned (untagged) canonical field order"
         );
     }

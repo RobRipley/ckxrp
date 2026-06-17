@@ -182,12 +182,17 @@ fn post_upgrade() {
     start_timers();
 }
 
-/// Start the periodic reconcile timer (no-op if `reconcile_interval_secs == 0`).
+/// How often the withdrawal engine advances one unit of work (seconds).
+const WITHDRAW_DRIVE_INTERVAL_SECS: u64 = 15;
+
+/// Start the periodic timers (no-op if `reconcile_interval_secs == 0`, the
+/// background-work switch).
 fn start_timers() {
     let interval = state::config().reconcile_interval_secs;
     if interval == 0 {
         return;
     }
+    // Reconcile timer.
     ic_cdk_timers::set_timer_interval(std::time::Duration::from_secs(interval), || {
         ic_cdk::spawn(async {
             if let Ok((addr, _)) = resolve_custody().await {
@@ -201,6 +206,34 @@ fn start_timers() {
             }
         });
     });
+    // Withdrawal engine timer (burn -> sign -> submit -> confirm/refund).
+    ic_cdk_timers::set_timer_interval(
+        std::time::Duration::from_secs(WITHDRAW_DRIVE_INTERVAL_SECS),
+        || {
+            ic_cdk::spawn(async {
+                if let Ok((addr, _)) = resolve_custody().await {
+                    let cfg = state::config();
+                    let rippled = clients::RealRippled;
+                    let ledger = clients::RealLedger {
+                        ledger_id: cfg.ledger_id,
+                        minter: ic_cdk::id(),
+                    };
+                    let signer = clients::RealSigner {
+                        custody_index: cfg.custody_index,
+                    };
+                    let _ = withdraw::drive_once(
+                        &rippled,
+                        &ledger,
+                        &signer,
+                        &cfg,
+                        &addr,
+                        ic_cdk::api::time(),
+                    )
+                    .await;
+                }
+            });
+        },
+    );
 }
 
 // ─── Endpoints ───────────────────────────────────────────────────────────────
@@ -240,12 +273,79 @@ async fn notify_deposit(tx_hash: String) -> Result<NotifyResult, String> {
     Ok(outcome.into())
 }
 
-/// Burn ckXRP and withdraw native XRP. (Withdraw FSM implemented in P3.)
+/// Burn ckXRP and withdraw native XRP. Requires a prior `icrc2_approve` of the
+/// minter for `amount`. Returns a withdrawal id to poll; the burn + XRPL Payment
+/// are driven asynchronously (idempotently) by the withdrawal engine.
 #[ic_cdk::update]
-async fn withdraw_xrp(_arg: WithdrawArg) -> Result<WithdrawResult, String> {
-    let _caller = require_not_anonymous()?;
+fn withdraw_xrp(arg: WithdrawArg) -> Result<WithdrawResult, String> {
+    let caller = require_not_anonymous()?;
     require_not_halted()?;
-    Err("withdraw_xrp is implemented in build phase P3".to_string())
+    let cfg = state::config();
+    let id = withdraw::request_withdraw(
+        caller,
+        None, // burn from the caller's default account (where the approval lives)
+        arg.amount,
+        arg.destination,
+        arg.destination_tag,
+        ic_cdk::api::time(),
+        &cfg,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    Ok(WithdrawResult { withdrawal_id: id })
+}
+
+/// Advance the withdrawal engine one unit of work (governance — also the manual
+/// nudge for deterministic e2e tests; in production a timer drives this).
+#[ic_cdk::update]
+async fn drive_withdrawals() -> Result<String, String> {
+    require_governance()?;
+    let (custody_address, _pubkey) = resolve_custody().await?;
+    let cfg = state::config();
+    let rippled = clients::RealRippled;
+    let ledger = clients::RealLedger {
+        ledger_id: cfg.ledger_id,
+        minter: ic_cdk::id(),
+    };
+    let signer = clients::RealSigner {
+        custody_index: cfg.custody_index,
+    };
+    let action = withdraw::drive_once(
+        &rippled,
+        &ledger,
+        &signer,
+        &cfg,
+        &custody_address,
+        ic_cdk::api::time(),
+    )
+    .await?;
+    Ok(format!("{action:?}"))
+}
+
+/// A withdrawal's status — visible only to its owner or governance (don't leak
+/// other users' withdrawals or even their existence).
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct WithdrawalView {
+    pub id: u64,
+    pub amount: u128,
+    pub destination: String,
+    pub destination_tag: Option<u32>,
+    pub state: state::WithdrawalState,
+}
+
+#[ic_cdk::query]
+fn get_withdrawal_status(id: u64) -> Option<WithdrawalView> {
+    let caller = ic_cdk::caller();
+    let rec = state::get_withdrawal(id)?;
+    if caller != rec.owner && caller != state::config().governance_principal {
+        return None; // not authorized — indistinguishable from not-found
+    }
+    Some(WithdrawalView {
+        id: rec.id,
+        amount: rec.amount,
+        destination: rec.destination,
+        destination_tag: rec.destination_tag,
+        state: rec.state,
+    })
 }
 
 /// Public minter status (no registry contents — that mapping is private).

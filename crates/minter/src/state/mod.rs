@@ -32,7 +32,7 @@ const MEM_EVENTLOG_INDEX: MemoryId = MemoryId::new(4);
 const MEM_EVENTLOG_DATA: MemoryId = MemoryId::new(5);
 const MEM_SEEN: MemoryId = MemoryId::new(6);
 const MEM_QUARANTINE: MemoryId = MemoryId::new(7);
-// 8 reserved for the withdrawals map (P3).
+const MEM_WITHDRAWALS: MemoryId = MemoryId::new(8);
 const MEM_RUNTIME: MemoryId = MemoryId::new(9);
 const MEM_TALLIES: MemoryId = MemoryId::new(10);
 
@@ -125,6 +125,16 @@ pub struct Runtime {
     /// Consecutive reconcile cycles that found a breach (halt after a threshold, so
     /// a single transient interleaving does not spuriously halt).
     pub consecutive_breaches: u32,
+    /// Durable custody-account next-Sequence counter (None until initialized from
+    /// the chain). The authoritative sequence — never read live per-withdrawal.
+    pub custody_next_sequence: Option<u32>,
+    /// The single in-flight (Submitted) withdrawal id, if any. Full serialization:
+    /// at most one signed custody tx exists at a time (gap-free sequencing).
+    pub in_flight_withdrawal: Option<u64>,
+    /// Monotonic withdrawal-id counter.
+    pub next_withdrawal_id: u64,
+    /// ckXRP burned but not yet delivered (the invariant's owed-unsent term).
+    pub owed_drops: Drops,
 }
 
 impl Storable for Runtime {
@@ -207,6 +217,56 @@ impl Storable for QuarantineRecord {
     };
 }
 
+/// Lifecycle state of a withdrawal. The burn is the commit point; thereafter the
+/// owed XRP is delivered (Confirmed), re-minted (Refunded), or stuck (Failed).
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq)]
+pub enum WithdrawalState {
+    /// Intent committed, burn not yet done (no obligation yet).
+    Requested,
+    /// Burn committed on the ledger — the owed obligation now exists.
+    Burned { block: u64 },
+    /// Signed + submitted to rippled. `attempts` counts (re)submissions.
+    Submitted {
+        sequence: u32,
+        last_ledger_sequence: u32,
+        local_tx_hash: String,
+        attempts: u32,
+    },
+    /// Delivered (tesSUCCESS) — obligation discharged.
+    Confirmed { ledger_index: u32, tx_hash: String },
+    /// Undeliverable — the burned amount was re-minted to the user.
+    Refunded { block: u64 },
+    /// Stuck, needs operator attention (still owed until refunded).
+    Failed { reason: String },
+}
+
+/// A withdrawal request and its lifecycle. `created_at_time` keys the idempotent
+/// burn (and any refund re-mint).
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq)]
+pub struct WithdrawalRecord {
+    pub id: u64,
+    pub owner: Principal,
+    pub subaccount: Option<[u8; 32]>,
+    pub amount: Drops,
+    pub destination: String,
+    pub destination_tag: Option<u32>,
+    pub send_drops: u64,
+    pub created_at_time: u64,
+    pub state: WithdrawalState,
+}
+
+impl Storable for WithdrawalRecord {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(Encode!(self).expect("encode WithdrawalRecord"))
+    }
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        Decode!(&bytes, Self).expect("decode WithdrawalRecord")
+    }
+    const BOUND: Bound = Bound::Bounded {
+        max_size: 512,
+        is_fixed_size: false,
+    };
+}
 
 thread_local! {
     static MEMORY_MANAGER: RefCell<MemoryManager<DefaultMemoryImpl>> =
@@ -256,6 +316,10 @@ thread_local! {
 
     static QUARANTINE: RefCell<StableBTreeMap<TxHash, QuarantineRecord, Memory>> = RefCell::new(
         StableBTreeMap::init(MEMORY_MANAGER.with(|m| m.borrow().get(MEM_QUARANTINE))),
+    );
+
+    static WITHDRAWALS: RefCell<StableBTreeMap<u64, WithdrawalRecord, Memory>> = RefCell::new(
+        StableBTreeMap::init(MEMORY_MANAGER.with(|m| m.borrow().get(MEM_WITHDRAWALS))),
     );
 }
 
@@ -487,6 +551,145 @@ pub fn record_window_mint(now_nanos: u64, drops: Drops, window_secs: u64) {
         rt.minted_in_window = rt.minted_in_window.saturating_add(drops);
     }
     set_runtime(rt);
+}
+
+// ─── Withdrawals + sequence + single-in-flight serialization ─────────────────
+
+/// Allocate a fresh withdrawal id (monotonic).
+pub fn next_withdrawal_id() -> u64 {
+    let mut rt = runtime();
+    let id = rt.next_withdrawal_id;
+    rt.next_withdrawal_id = id.saturating_add(1);
+    set_runtime(rt);
+    id
+}
+
+pub fn put_withdrawal(rec: WithdrawalRecord) {
+    WITHDRAWALS.with(|w| {
+        w.borrow_mut().insert(rec.id, rec);
+    });
+}
+
+pub fn get_withdrawal(id: u64) -> Option<WithdrawalRecord> {
+    WITHDRAWALS.with(|w| w.borrow().get(&id))
+}
+
+/// The oldest withdrawal whose intent is committed but burn not yet done.
+pub fn first_requested_withdrawal() -> Option<WithdrawalRecord> {
+    WITHDRAWALS.with(|w| {
+        w.borrow()
+            .iter()
+            .find(|(_, rec)| matches!(rec.state, WithdrawalState::Requested))
+            .map(|(_, rec)| rec)
+    })
+}
+
+/// The oldest withdrawal awaiting signing (lowest id first), if any.
+pub fn first_burned_withdrawal() -> Option<WithdrawalRecord> {
+    WITHDRAWALS.with(|w| {
+        w.borrow()
+            .iter()
+            .find(|(_, rec)| matches!(rec.state, WithdrawalState::Burned { .. }))
+            .map(|(_, rec)| rec)
+    })
+}
+
+/// Current custody next-Sequence, initializing from the chain value if unset.
+pub fn current_sequence(chain_sequence: u32) -> u32 {
+    let mut rt = runtime();
+    match rt.custody_next_sequence {
+        Some(s) => s,
+        None => {
+            rt.custody_next_sequence = Some(chain_sequence);
+            set_runtime(rt);
+            chain_sequence
+        }
+    }
+}
+
+/// Advance the sequence — a tx consumed it (tesSUCCESS or a landed tec).
+pub fn advance_sequence() {
+    let mut rt = runtime();
+    if let Some(s) = rt.custody_next_sequence {
+        rt.custody_next_sequence = Some(s.saturating_add(1));
+        set_runtime(rt);
+    }
+}
+
+/// Claim the single in-flight slot for `id` (synchronous; no await within). The
+/// claim IS the signing lock — at most one signed custody tx exists at a time.
+pub fn try_set_in_flight(id: u64) -> bool {
+    let mut rt = runtime();
+    if rt.in_flight_withdrawal.is_some() {
+        false
+    } else {
+        rt.in_flight_withdrawal = Some(id);
+        set_runtime(rt);
+        true
+    }
+}
+
+pub fn in_flight_withdrawal() -> Option<u64> {
+    runtime().in_flight_withdrawal
+}
+
+pub fn clear_in_flight() {
+    let mut rt = runtime();
+    if rt.in_flight_withdrawal.is_some() {
+        rt.in_flight_withdrawal = None;
+        set_runtime(rt);
+    }
+}
+
+/// Owed-but-unsent obligation (the invariant's `owed_unsent_withdrawals` term).
+pub fn add_owed(drops: Drops) {
+    let mut rt = runtime();
+    rt.owed_drops = rt.owed_drops.saturating_add(drops);
+    set_runtime(rt);
+}
+
+pub fn sub_owed(drops: Drops) {
+    let mut rt = runtime();
+    rt.owed_drops = rt.owed_drops.saturating_sub(drops);
+    set_runtime(rt);
+}
+
+pub fn owed_drops() -> Drops {
+    runtime().owed_drops
+}
+
+/// Reset all singleton + collection state to empty — TEST ONLY, for isolating
+/// driver tests that share the thread-local stable structures.
+#[cfg(test)]
+pub fn reset_for_test() {
+    set_runtime(Runtime::default());
+    set_config(Config::default());
+    TALLIES.with(|t| {
+        t.borrow_mut()
+            .set(SupplyTally::default())
+            .expect("reset tallies");
+    });
+    WITHDRAWALS.with(|w| {
+        let keys: Vec<u64> = w.borrow().iter().map(|(k, _)| k).collect();
+        let mut m = w.borrow_mut();
+        for k in keys {
+            m.remove(&k);
+        }
+    });
+    SEEN.with(|s| {
+        let keys: Vec<TxHash> = s.borrow().iter().map(|(k, _)| k).collect();
+        let mut m = s.borrow_mut();
+        for k in keys {
+            m.remove(&k);
+        }
+    });
+    QUARANTINE.with(|q| {
+        let keys: Vec<TxHash> = q.borrow().iter().map(|(k, _)| k).collect();
+        let mut m = q.borrow_mut();
+        for k in keys {
+            m.remove(&k);
+        }
+    });
 }
 
 #[cfg(test)]

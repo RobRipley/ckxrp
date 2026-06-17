@@ -135,16 +135,15 @@ mod tests {
     }
 
     fn acct(owner: u8, sub: Option<u8>) -> StorableAccount {
-        StorableAccount::new(
-            Principal::from_slice(&[owner; 10]),
-            sub.map(|b| [b; 32]),
-        )
+        StorableAccount::new(Principal::from_slice(&[owner; 10]), sub.map(|b| [b; 32]))
     }
 
     #[test]
     fn first_tag_is_one_and_zero_is_reserved() {
         let mut r = fresh();
-        let tag = r.assign_tag(acct(1, None), DEFAULT_MAX_TAGS_PER_OWNER).unwrap();
+        let tag = r
+            .assign_tag(acct(1, None), DEFAULT_MAX_TAGS_PER_OWNER)
+            .unwrap();
         assert_eq!(tag, 1, "tags start at 1");
         assert_eq!(r.lookup(0), None, "tag 0 is never a real assignment");
     }
@@ -162,9 +161,15 @@ mod tests {
     #[test]
     fn distinct_accounts_get_distinct_increasing_tags() {
         let mut r = fresh();
-        let t1 = r.assign_tag(acct(1, None), DEFAULT_MAX_TAGS_PER_OWNER).unwrap();
-        let t2 = r.assign_tag(acct(2, None), DEFAULT_MAX_TAGS_PER_OWNER).unwrap();
-        let t3 = r.assign_tag(acct(1, Some(9)), DEFAULT_MAX_TAGS_PER_OWNER).unwrap();
+        let t1 = r
+            .assign_tag(acct(1, None), DEFAULT_MAX_TAGS_PER_OWNER)
+            .unwrap();
+        let t2 = r
+            .assign_tag(acct(2, None), DEFAULT_MAX_TAGS_PER_OWNER)
+            .unwrap();
+        let t3 = r
+            .assign_tag(acct(1, Some(9)), DEFAULT_MAX_TAGS_PER_OWNER)
+            .unwrap();
         assert_eq!((t1, t2, t3), (1, 2, 3));
         assert_ne!(t1, t2);
     }

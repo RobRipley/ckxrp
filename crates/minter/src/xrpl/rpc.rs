@@ -158,7 +158,10 @@ fn build_request(
             name: "content-type".to_string(),
             value: "application/json".to_string(),
         }],
-        transform: Some(TransformContext::from_name(transform_name.to_string(), vec![])),
+        transform: Some(TransformContext::from_name(
+            transform_name.to_string(),
+            vec![],
+        )),
     }
 }
 
@@ -300,7 +303,8 @@ pub fn transform_tx(args: TransformArgs) -> HttpResponse {
 // ---- parsers (operate on the reduced transform output) ----
 
 fn as_u64(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
 }
 fn as_u128(v: &Value) -> Option<u128> {
     v.as_u64()
@@ -340,7 +344,8 @@ pub fn parse_account_info(body: &[u8]) -> Result<XrpAccountInfo, String> {
     if err == Some("actNotFound") {
         let ledger_index = as_u64(v.get("ledger_current_index").unwrap_or(&Value::Null))
             .or_else(|| as_u64(v.get("ledger_index").unwrap_or(&Value::Null)))
-            .ok_or_else(|| "actNotFound without a ledger index".to_string())? as u32;
+            .ok_or_else(|| "actNotFound without a ledger index".to_string())?
+            as u32;
         return Ok(XrpAccountInfo {
             exists: false,
             sequence: 0,
@@ -351,11 +356,10 @@ pub fn parse_account_info(body: &[u8]) -> Result<XrpAccountInfo, String> {
     if let Some(e) = err {
         return Err(format!("account_info error: {e}"));
     }
-    let sequence =
-        as_u64(v.get("sequence").unwrap_or(&Value::Null)).ok_or_else(|| "missing Sequence".to_string())?
-            as u32;
-    let balance_drops =
-        as_u128(v.get("balance").unwrap_or(&Value::Null)).ok_or_else(|| "missing Balance".to_string())?;
+    let sequence = as_u64(v.get("sequence").unwrap_or(&Value::Null))
+        .ok_or_else(|| "missing Sequence".to_string())? as u32;
+    let balance_drops = as_u128(v.get("balance").unwrap_or(&Value::Null))
+        .ok_or_else(|| "missing Balance".to_string())?;
     let ledger_index = as_u64(v.get("ledger_index").unwrap_or(&Value::Null))
         .ok_or_else(|| "missing ledger_index".to_string())? as u32;
     Ok(XrpAccountInfo {
@@ -416,7 +420,8 @@ pub fn parse_tx_status(body: &[u8]) -> Result<XrpTxStatus, String> {
     let engine = v.get("engine_result").and_then(Value::as_str).unwrap_or("");
     if engine.starts_with("tes") {
         let ledger_index = as_u64(v.get("ledger_index").unwrap_or(&Value::Null))
-            .ok_or_else(|| "validated tx without ledger_index".to_string())? as u32;
+            .ok_or_else(|| "validated tx without ledger_index".to_string())?
+            as u32;
         Ok(XrpTxStatus::Validated { ledger_index })
     } else {
         Ok(XrpTxStatus::Failed)
@@ -447,13 +452,17 @@ pub fn parse_deposit_tx(body: &[u8]) -> Result<XrpTxOutcome, String> {
         .unwrap_or("")
         .to_string();
     let ledger_index = as_u64(v.get("ledger_index").unwrap_or(&Value::Null))
-        .ok_or_else(|| "validated tx without ledger_index".to_string())? as u32;
+        .ok_or_else(|| "validated tx without ledger_index".to_string())?
+        as u32;
     let transaction_type = v
         .get("transaction_type")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let destination = v.get("destination").and_then(Value::as_str).map(String::from);
+    let destination = v
+        .get("destination")
+        .and_then(Value::as_str)
+        .map(String::from);
     let destination_tag =
         as_u64(v.get("destination_tag").unwrap_or(&Value::Null)).map(|t| t as u32);
     let delivered = classify_delivered(v.get("delivered_amount"));
@@ -490,7 +499,9 @@ async fn outcall_read(req: CanisterHttpRequestArgument, cycles: u128) -> Result<
             Err((code, msg)) => return Err(format!("{code:?}: {msg}")),
         }
     }
-    Err(format!("read failed after {READ_RETRIES} attempts ({last})"))
+    Err(format!(
+        "read failed after {READ_RETRIES} attempts ({last})"
+    ))
 }
 
 /// Issue `submit` exactly ONCE. A submit that reached a node may already have
@@ -588,11 +599,13 @@ mod tests {
 
     #[test]
     fn parse_submit_rejects_tec_and_tef() {
+        assert!(parse_submit(
+            br#"{"engine_result":"tecUNFUNDED_PAYMENT","hash":"X","error":null}"#
+        )
+        .is_err());
         assert!(
-            parse_submit(br#"{"engine_result":"tecUNFUNDED_PAYMENT","hash":"X","error":null}"#)
-                .is_err()
+            parse_submit(br#"{"engine_result":"tefMAX_LEDGER","hash":null,"error":null}"#).is_err()
         );
-        assert!(parse_submit(br#"{"engine_result":"tefMAX_LEDGER","hash":null,"error":null}"#).is_err());
     }
 
     #[test]
@@ -601,7 +614,9 @@ mod tests {
             br#"{"validated":true,"engine_result":"tesSUCCESS","ledger_index":9000000,"error":null}"#;
         assert_eq!(
             parse_tx_status(body).unwrap(),
-            XrpTxStatus::Validated { ledger_index: 9_000_000 }
+            XrpTxStatus::Validated {
+                ledger_index: 9_000_000
+            }
         );
     }
 
@@ -645,7 +660,10 @@ mod tests {
         assert_eq!(tx.delivered, DeliveredAmount::Drops(1));
         assert!(tx.succeeded);
         assert_eq!(tx.transaction_type, "Payment");
-        assert_eq!(tx.destination.as_deref(), Some("rUn84CUYbNjRoTQ6mSW7BVJPSVJNLb1QLo"));
+        assert_eq!(
+            tx.destination.as_deref(),
+            Some("rUn84CUYbNjRoTQ6mSW7BVJPSVJNLb1QLo")
+        );
         assert_eq!(tx.destination_tag, Some(12345));
     }
 
@@ -654,7 +672,10 @@ mod tests {
         let body = br#"{"validated":true,"engine_result":"tesSUCCESS","ledger_index":9000000,
             "transaction_type":"Payment","destination":"rDest","destination_tag":7,
             "delivered_amount":"25000000","error":null}"#;
-        assert_eq!(validated(body).delivered, DeliveredAmount::Drops(25_000_000));
+        assert_eq!(
+            validated(body).delivered,
+            DeliveredAmount::Drops(25_000_000)
+        );
     }
 
     #[test]
@@ -725,7 +746,8 @@ mod tests {
 
     #[test]
     fn transform_server_strips_volatile_fields() {
-        let mk = |t: &str| TransformArgs {
+        let mk = |t: &str| {
+            TransformArgs {
             response: HttpResponse {
                 status: candid::Nat::from(200u32),
                 headers: vec![HttpHeader {
@@ -738,6 +760,7 @@ mod tests {
                 .into_bytes(),
             },
             context: vec![],
+        }
         };
         let a = transform_server(mk("A"));
         let b = transform_server(mk("B"));
@@ -758,12 +781,15 @@ mod tests {
         let a = transform_account(mk(b"<html>ray=A</html>"));
         let b = transform_account(mk(b"<html>ray=B</html>"));
         assert_eq!(a.body, b.body);
-        assert!(parse_account_info(&a.body).unwrap_err().contains("unparseable"));
+        assert!(parse_account_info(&a.body)
+            .unwrap_err()
+            .contains("unparseable"));
     }
 
     #[test]
     fn transform_normalizes_status_across_replicas() {
-        let mk = |status: u32| TransformArgs {
+        let mk = |status: u32| {
+            TransformArgs {
             response: HttpResponse {
                 status: candid::Nat::from(status),
                 headers: vec![HttpHeader {
@@ -774,12 +800,17 @@ mod tests {
                     .to_vec(),
             },
             context: vec![],
+        }
         };
         let ok = transform_account(mk(200));
         let throttled = transform_account(mk(503));
         assert_eq!(ok.status, throttled.status, "status pinned for consensus");
         assert_eq!(ok.body, throttled.body, "bodies converge");
-        assert_eq!(ok.status, candid::Nat::from(200u32), "canonical status is 200");
+        assert_eq!(
+            ok.status,
+            candid::Nat::from(200u32),
+            "canonical status is 200"
+        );
         assert_eq!(parse_account_info(&ok.body).unwrap().sequence, 42);
     }
 
@@ -788,7 +819,8 @@ mod tests {
         // A realistic validated Payment with partial delivery + bulky AffectedNodes.
         // Volatile fields (close_time_human, an edge header) must be stripped; the
         // consensus-critical fields (incl. delivered_amount) must survive.
-        let mk = |edge: &str| TransformArgs {
+        let mk = |edge: &str| {
+            TransformArgs {
             response: HttpResponse {
                 status: candid::Nat::from(200u32),
                 headers: vec![HttpHeader {
@@ -805,10 +837,14 @@ mod tests {
                 .into_bytes(),
             },
             context: vec![],
+        }
         };
         let a = transform_tx(mk("2024-Jan-01"));
         let b = transform_tx(mk("2024-Dec-31"));
-        assert_eq!(a.body, b.body, "volatile close_time/edge stripped -> converge");
+        assert_eq!(
+            a.body, b.body,
+            "volatile close_time/edge stripped -> converge"
+        );
         let tx = match parse_deposit_tx(&a.body).unwrap() {
             XrpTxOutcome::Validated(t) => t,
             XrpTxOutcome::Pending => panic!("expected validated"),
@@ -821,7 +857,9 @@ mod tests {
         // parse_tx_status (withdraw-confirm path) reads the same reduced body.
         assert_eq!(
             parse_tx_status(&a.body).unwrap(),
-            XrpTxStatus::Validated { ledger_index: 9_000_000 }
+            XrpTxStatus::Validated {
+                ledger_index: 9_000_000
+            }
         );
     }
 

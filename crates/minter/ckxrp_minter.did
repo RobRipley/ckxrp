@@ -87,7 +87,40 @@ type WithdrawArg = record {
   amount : nat;
 };
 type WithdrawResult = record { withdrawal_id : nat64 };
+// Lifecycle state of a withdrawal. The burn is the commit point; thereafter the
+// owed XRP is delivered (Confirmed), re-minted (Refunded), or stuck (Failed).
+type WithdrawalState = variant {
+  // Burn committed on the ledger — the owed obligation now exists.
+  Burned : record { block : nat64 };
+  // Stuck, needs operator attention (still owed until refunded).
+  Failed : record { reason : text };
+  // Undeliverable — the burned amount was re-minted to the user.
+  Refunded : record { block : nat64 };
+  // Delivered (tesSUCCESS) — obligation discharged.
+  Confirmed : record { ledger_index : nat32; tx_hash : text };
+  // Intent committed, burn not yet done (no obligation yet).
+  Requested;
+  // Signed + submitted to rippled. `attempts` counts (re)submissions.
+  Submitted : record {
+    attempts : nat32;
+    local_tx_hash : text;
+    last_ledger_sequence : nat32;
+    sequence : nat32;
+  };
+};
+// A withdrawal's status — visible only to its owner or governance (don't leak
+// other users' withdrawals or even their existence).
+type WithdrawalView = record {
+  id : nat64;
+  destination : text;
+  destination_tag : opt nat32;
+  state : WithdrawalState;
+  amount : nat;
+};
 service : (InitArg) -> {
+  // Advance the withdrawal engine one unit of work (governance — also the manual
+  // nudge for deterministic e2e tests; in production a timer drives this).
+  drive_withdrawals : () -> (Result);
   // Run a reconcile cycle on demand (governance). Returns the verdict string.
   force_reconcile : () -> (Result);
   // Return (allocating on first call) the caller's deposit address + tag. Idempotent
@@ -96,11 +129,14 @@ service : (InitArg) -> {
   get_deposit_info : (opt blob) -> (Result_1);
   // Public minter status (no registry contents — that mapping is private).
   get_minter_info : () -> (MinterInfo) query;
+  get_withdrawal_status : (nat64) -> (opt WithdrawalView) query;
   halt : (text) -> (Result_2);
   // Notify the minter of a deposit transaction hash to verify and credit.
   notify_deposit : (text) -> (Result_3);
   resume : () -> (Result_2);
-  // Burn ckXRP and withdraw native XRP. (Withdraw FSM implemented in P3.)
+  // Burn ckXRP and withdraw native XRP. Requires a prior `icrc2_approve` of the
+  // minter for `amount`. Returns a withdrawal id to poll; the burn + XRPL Payment
+  // are driven asynchronously (idempotently) by the withdrawal engine.
   withdraw_xrp : (WithdrawArg) -> (Result_4);
   xrp_transform_account : (TransformArgs) -> (HttpResponse) query;
   xrp_transform_server : (TransformArgs) -> (HttpResponse) query;
