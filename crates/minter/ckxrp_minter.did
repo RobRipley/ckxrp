@@ -1,0 +1,93 @@
+type DepositInfo = record {
+  // The custody classic address to send XRP to.
+  custody_address : text;
+  // The destination tag that routes the deposit to the caller's account.
+  destination_tag : nat32;
+};
+// HTTP header.
+type HttpHeader = record {
+  // Value
+  value : text;
+  // Name
+  name : text;
+};
+// The returned HTTP response.
+type HttpResponse = record {
+  // The response status (e.g., 200, 404).
+  status : nat;
+  // The response’s body.
+  body : blob;
+  // List of HTTP response headers and their corresponding values.
+  headers : vec HttpHeader;
+};
+// Initialization argument. Numeric config falls back to conservative defaults.
+type InitArg = record {
+  // The ckXRP ICRC ledger canister.
+  ledger_id : principal;
+  min_deposit_drops : opt nat;
+  // `test_key_1` (testnet/altnet) or `key_1` (mainnet). Defaults to test.
+  schnorr_key_name : opt text;
+  // Principal allowed to halt/resume/recover (NOT the canister controllers).
+  governance_principal : principal;
+  fee_drops : opt nat64;
+};
+type MinterInfo = record {
+  decimals : nat8;
+  custody_address : opt text;
+  // Number of registered deposit tags (a count only — the mapping is private).
+  registered_tags : nat64;
+  ledger_id : principal;
+  halt_reason : opt text;
+  min_deposit_drops : nat;
+  halted : bool;
+  fee_drops : nat64;
+};
+type NotifyResult = variant {
+  AlreadyProcessed;
+  Minted : record { block : nat64; drops : nat };
+  Quarantined : record { reason : text };
+  Pending;
+};
+type Result = variant { Ok : DepositInfo; Err : text };
+type Result_1 = variant { Ok; Err : text };
+type Result_2 = variant { Ok : NotifyResult; Err : text };
+type Result_3 = variant { Ok : WithdrawResult; Err : text };
+// Type used for encoding/decoding:
+// `record {
+// response : http_response;
+// context : blob;
+// }`
+type TransformArgs = record {
+  // Context for response transformation
+  context : blob;
+  // Raw response from remote service, to be transformed
+  response : HttpResponse;
+};
+type WithdrawArg = record {
+  // Destination XRPL classic address (`r…`).
+  destination : text;
+  // Optional destination tag for the outbound Payment.
+  destination_tag : opt nat32;
+  // ckXRP base units (drops) to burn and withdraw.
+  amount : nat;
+};
+type WithdrawResult = record { withdrawal_id : nat64 };
+service : (InitArg) -> {
+  // Return (allocating on first call) the caller's deposit address + tag. Idempotent
+  // per `(caller, subaccount)`. Allowed while halted (deposits may still arrive; it
+  // is minting that halts).
+  get_deposit_info : (opt blob) -> (Result);
+  // Public minter status (no registry contents — that mapping is private).
+  get_minter_info : () -> (MinterInfo) query;
+  halt : (text) -> (Result_1);
+  // Notify the minter of a deposit transaction hash to verify and credit.
+  // (Deposit FSM implemented in P2.)
+  notify_deposit : (text) -> (Result_2);
+  resume : () -> (Result_1);
+  // Burn ckXRP and withdraw native XRP. (Withdraw FSM implemented in P3.)
+  withdraw_xrp : (WithdrawArg) -> (Result_3);
+  xrp_transform_account : (TransformArgs) -> (HttpResponse) query;
+  xrp_transform_server : (TransformArgs) -> (HttpResponse) query;
+  xrp_transform_submit : (TransformArgs) -> (HttpResponse) query;
+  xrp_transform_tx : (TransformArgs) -> (HttpResponse) query;
+}

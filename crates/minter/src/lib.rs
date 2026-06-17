@@ -4,13 +4,244 @@
 //! is custodied on the XRP Ledger at a single threshold-Ed25519 account; ckXRP is a
 //! standard ICRC-1/2/3 token whose minting account is this canister.
 //!
-//! This is the canister crate. It builds on the pure [`xrpl_core`] primitives and
-//! adds the IC-coupled machinery in [`xrpl`] (threshold signing, rippled HTTPS
-//! outcalls). The deposit/withdraw state machines, the ICRC ledger client, the
-//! event-sourced stable state, the supply invariant, and the canister endpoints
-//! are layered on in subsequent build phases.
+//! This file is the canister surface: lifecycle hooks, the public endpoints (with
+//! authorization + halt gating), and the transform `#[query]` shims that activate
+//! the rippled HTTPS outcalls. The deposit/withdraw state machines, the ledger
+//! client, and reconciliation are layered in by later build phases; endpoints not
+//! yet implemented return an explicit error rather than a silent stub.
 //!
 //! Status: **NOT for real funds until independently audited.** Phase 1 reads a
 //! single rippled cluster — see the threat model.
 
+pub mod guard;
+pub mod state;
+pub mod types;
+pub mod withdraw;
 pub mod xrpl;
+
+use candid::{CandidType, Deserialize, Principal};
+use ic_cdk::api::management_canister::http_request::{HttpResponse, TransformArgs};
+
+use crate::state::Config;
+use crate::types::StorableAccount;
+use crate::xrpl::config::{XRP_CHAIN_ID, XRP_NATIVE_DECIMALS};
+
+// ─── Endpoint argument / result types ────────────────────────────────────────
+
+/// Initialization argument. Numeric config falls back to conservative defaults.
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct InitArg {
+    /// Principal allowed to halt/resume/recover (NOT the canister controllers).
+    pub governance_principal: Principal,
+    /// The ckXRP ICRC ledger canister.
+    pub ledger_id: Principal,
+    /// `test_key_1` (testnet/altnet) or `key_1` (mainnet). Defaults to test.
+    pub schnorr_key_name: Option<String>,
+    pub fee_drops: Option<u64>,
+    pub min_deposit_drops: Option<u128>,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct DepositInfo {
+    /// The custody classic address to send XRP to.
+    pub custody_address: String,
+    /// The destination tag that routes the deposit to the caller's account.
+    pub destination_tag: u32,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub enum NotifyResult {
+    Minted { block: u64, drops: u128 },
+    Quarantined { reason: String },
+    AlreadyProcessed,
+    Pending,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct WithdrawArg {
+    /// ckXRP base units (drops) to burn and withdraw.
+    pub amount: u128,
+    /// Destination XRPL classic address (`r…`).
+    pub destination: String,
+    /// Optional destination tag for the outbound Payment.
+    pub destination_tag: Option<u32>,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct WithdrawResult {
+    pub withdrawal_id: u64,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub struct MinterInfo {
+    pub custody_address: Option<String>,
+    pub halted: bool,
+    pub halt_reason: Option<String>,
+    pub ledger_id: Principal,
+    pub fee_drops: u64,
+    pub min_deposit_drops: u128,
+    pub decimals: u8,
+    /// Number of registered deposit tags (a count only — the mapping is private).
+    pub registered_tags: u64,
+}
+
+// ─── Caller-guard helpers (wrap the pure checks in `guard`) ───────────────────
+
+fn require_not_anonymous() -> Result<Principal, String> {
+    let caller = ic_cdk::caller();
+    guard::ensure_not_anonymous(caller)
+        .map(|_| caller)
+        .map_err(|e| e.message().to_string())
+}
+
+fn require_governance() -> Result<Principal, String> {
+    let caller = ic_cdk::caller();
+    guard::ensure_governance(caller, state::config().governance_principal)
+        .map(|_| caller)
+        .map_err(|e| e.message().to_string())
+}
+
+fn require_not_halted() -> Result<(), String> {
+    if state::is_halted() {
+        Err(guard::AuthError::Halted.message().to_string())
+    } else {
+        Ok(())
+    }
+}
+
+// ─── Custody address resolution (threshold key) ──────────────────────────────
+
+/// Return the cached custody (address, raw-pubkey-hex), deriving + caching it from
+/// the threshold key on first use. Deterministic, so a re-derive always matches.
+async fn resolve_custody() -> Result<(String, String), String> {
+    if let Some(cached) = state::custody_cache() {
+        return Ok(cached);
+    }
+    let path = xrpl::ted25519::custody_derivation_path(XRP_CHAIN_ID, state::config().custody_index);
+    let (pubkey, address) = xrpl::ted25519::derive_xrp_address(path).await?;
+    let pubkey_hex = hex::encode(pubkey);
+    state::set_custody_cache(address.clone(), pubkey_hex.clone());
+    Ok((address, pubkey_hex))
+}
+
+// ─── Lifecycle ───────────────────────────────────────────────────────────────
+
+#[ic_cdk::init]
+fn init(arg: InitArg) {
+    let mut cfg = Config::default();
+    cfg.governance_principal = arg.governance_principal;
+    cfg.ledger_id = arg.ledger_id;
+    if let Some(k) = arg.schnorr_key_name {
+        cfg.schnorr_key_name = k;
+    }
+    if let Some(f) = arg.fee_drops {
+        cfg.fee_drops = f;
+    }
+    if let Some(m) = arg.min_deposit_drops {
+        cfg.min_deposit_drops = m;
+    }
+    state::set_config(cfg);
+}
+
+#[ic_cdk::post_upgrade]
+fn post_upgrade() {
+    // Authoritative state lives in stable structures and persists automatically;
+    // there is nothing to replay here. Saga-resume against the XRP Ledger is wired
+    // by a post-replay timer in a later phase. We deliberately do NOT re-run init.
+}
+
+// ─── Endpoints ───────────────────────────────────────────────────────────────
+
+/// Return (allocating on first call) the caller's deposit address + tag. Idempotent
+/// per `(caller, subaccount)`. Allowed while halted (deposits may still arrive; it
+/// is minting that halts).
+#[ic_cdk::update]
+async fn get_deposit_info(subaccount: Option<[u8; 32]>) -> Result<DepositInfo, String> {
+    let caller = require_not_anonymous()?;
+    let (custody_address, _pubkey) = resolve_custody().await?;
+    let account = StorableAccount::new(caller, subaccount);
+    let max = state::config().max_tags_per_owner;
+    let tag = state::with_registry_mut(|r| r.assign_tag(account, max))
+        .map_err(|e| format!("tag allocation failed: {e:?}"))?;
+    Ok(DepositInfo {
+        custody_address,
+        destination_tag: tag,
+    })
+}
+
+/// Notify the minter of a deposit transaction hash to verify and credit.
+/// (Deposit FSM implemented in P2.)
+#[ic_cdk::update]
+async fn notify_deposit(_tx_hash: String) -> Result<NotifyResult, String> {
+    let _caller = require_not_anonymous()?;
+    require_not_halted()?;
+    Err("notify_deposit is implemented in build phase P2".to_string())
+}
+
+/// Burn ckXRP and withdraw native XRP. (Withdraw FSM implemented in P3.)
+#[ic_cdk::update]
+async fn withdraw_xrp(_arg: WithdrawArg) -> Result<WithdrawResult, String> {
+    let _caller = require_not_anonymous()?;
+    require_not_halted()?;
+    Err("withdraw_xrp is implemented in build phase P3".to_string())
+}
+
+/// Public minter status (no registry contents — that mapping is private).
+#[ic_cdk::query]
+fn get_minter_info() -> MinterInfo {
+    let cfg = state::config();
+    let rt = state::runtime();
+    MinterInfo {
+        custody_address: rt.custody_address,
+        halted: rt.halted,
+        halt_reason: rt.halt_reason,
+        ledger_id: cfg.ledger_id,
+        fee_drops: cfg.fee_drops,
+        min_deposit_drops: cfg.min_deposit_drops,
+        decimals: XRP_NATIVE_DECIMALS,
+        registered_tags: state::with_registry(|r| r.len()),
+    }
+}
+
+// ─── Governance endpoints ────────────────────────────────────────────────────
+
+#[ic_cdk::update]
+fn halt(reason: String) -> Result<(), String> {
+    require_governance()?;
+    state::set_halted(true, Some(reason));
+    Ok(())
+}
+
+#[ic_cdk::update]
+fn resume() -> Result<(), String> {
+    require_governance()?;
+    state::set_halted(false, None);
+    Ok(())
+}
+
+// ─── Transform shims (activate the rippled HTTPS outcalls) ────────────────────
+// The IC resolves `TransformContext::from_name("xrp_transform_*")` against these
+// query methods. They MUST be exported for the outcalls in `xrpl::rpc` to run.
+
+#[ic_cdk::query]
+fn xrp_transform_account(args: TransformArgs) -> HttpResponse {
+    xrpl::rpc::transform_account(args)
+}
+
+#[ic_cdk::query]
+fn xrp_transform_server(args: TransformArgs) -> HttpResponse {
+    xrpl::rpc::transform_server(args)
+}
+
+#[ic_cdk::query]
+fn xrp_transform_submit(args: TransformArgs) -> HttpResponse {
+    xrpl::rpc::transform_submit(args)
+}
+
+#[ic_cdk::query]
+fn xrp_transform_tx(args: TransformArgs) -> HttpResponse {
+    xrpl::rpc::transform_tx(args)
+}
+
+// Export the candid interface (consumed by `candid-extractor`).
+ic_cdk::export_candid!();

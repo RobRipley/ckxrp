@@ -20,8 +20,8 @@ crate-type = ["cdylib", "lib"]
 xrpl-core = { path = "../xrpl-core" }
 candid.workspace = true
 ic-cdk.workspace = true
+ic-stable-structures.workspace = true
+icrc-ledger-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
 hex.workspace = true

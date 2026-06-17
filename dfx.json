@@ -1,0 +1,23 @@
+{
+  "canisters": {
+    "ckxrp_minter": {
+      "type": "rust",
+      "package": "ckxrp-minter",
+      "candid": "crates/minter/ckxrp_minter.did"
+    },
+    "ckxrp_ledger": {
+      "type": "custom",
+      "candid": "ledger/ledger.did",
+      "wasm": "ledger/ic-icrc1-ledger.wasm.gz",
+      "build": []
+    }
+  },
+  "defaults": {
+    "build": {
+      "args": "",
+      "packtool": ""
+    }
+  },
+  "output_env_file": ".env",
+  "version": 1
+}
