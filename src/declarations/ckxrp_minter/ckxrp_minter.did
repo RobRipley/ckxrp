@@ -1,0 +1,172 @@
+type DepositInfo = record {
+  // The custody classic address to send XRP to.
+  custody_address : text;
+  // The destination tag that routes the deposit to the caller's account.
+  destination_tag : nat32;
+};
+// HTTP header.
+type HttpHeader = record {
+  // Value
+  value : text;
+  // Name
+  name : text;
+};
+// The returned HTTP response.
+type HttpResponse = record {
+  // The response status (e.g., 200, 404).
+  status : nat;
+  // The response’s body.
+  body : blob;
+  // List of HTTP response headers and their corresponding values.
+  headers : vec HttpHeader;
+};
+// Initialization argument. Numeric config falls back to conservative defaults.
+type InitArg = record {
+  // The ckXRP ICRC ledger canister.
+  ledger_id : principal;
+  min_deposit_drops : opt nat;
+  // `test_key_1` (testnet/altnet) or `key_1` (mainnet). Defaults to test.
+  schnorr_key_name : opt text;
+  // Principal allowed to halt/resume/recover (NOT the canister controllers).
+  governance_principal : principal;
+  fee_drops : opt nat64;
+};
+type MinterInfo = record {
+  decimals : nat8;
+  // Currently-quarantined drops awaiting governance recovery.
+  quarantined_drops : nat;
+  custody_address : opt text;
+  // Number of registered deposit tags (a count only — the mapping is private).
+  registered_tags : nat64;
+  // Total audit events appended.
+  event_count : nat64;
+  ledger_id : principal;
+  halt_reason : opt text;
+  min_deposit_drops : nat;
+  // Consecutive breached reconcile cycles (0 = healthy).
+  consecutive_breaches : nat32;
+  halted : bool;
+  fee_drops : nat64;
+  // A withdrawal anomaly is under investigation; new burns/signs are paused.
+  operator_hold : bool;
+  // Event-log-derived ckXRP supply (minted − burned).
+  derived_supply : nat;
+};
+type NotifyResult = variant {
+  // Structurally not a creditable deposit (failed, non-Payment, wrong dest).
+  Rejected : record { reason : text };
+  // Verified and credited: `drops` ckXRP minted at ledger `block`.
+  Minted : record { block : nat64; drops : nat };
+  // Held for governance recovery (uncreditable: bad/zero/unknown tag, dust,
+  // over-cap, or undeterminable delivered amount).
+  Quarantined : record { reason : text };
+  // Not yet in a validated ledger (or a verification is already in flight) —
+  // the caller should retry later.
+  Pending;
+};
+// A quarantined deposit awaiting governance recovery.
+type QuarantineView = record {
+  resolved : bool;
+  source : opt text;
+  destination_tag : opt nat32;
+  tx_hash : text;
+  drops : nat;
+  reason : text;
+};
+type RecoveryAction = variant {
+  // Attribute the quarantined deposit to an IC account and mint it.
+  AttributeAndMint : record { owner : principal; subaccount : opt blob };
+  // Send the quarantined drops back to the original sending XRPL address.
+  RefundToSource;
+};
+type Result = variant { Ok : text; Err : text };
+type Result_1 = variant { Ok : DepositInfo; Err : text };
+type Result_2 = variant { Ok; Err : text };
+type Result_3 = variant { Ok : vec QuarantineView; Err : text };
+type Result_4 = variant { Ok : NotifyResult; Err : text };
+type Result_5 = variant { Ok : WithdrawResult; Err : text };
+// Type used for encoding/decoding:
+// `record {
+// response : http_response;
+// context : blob;
+// }`
+type TransformArgs = record {
+  // Context for response transformation
+  context : blob;
+  // Raw response from remote service, to be transformed
+  response : HttpResponse;
+};
+type WithdrawArg = record {
+  // Destination XRPL classic address (`r…`).
+  destination : text;
+  // Optional destination tag for the outbound Payment.
+  destination_tag : opt nat32;
+  // ckXRP base units (drops) to burn and withdraw.
+  amount : nat;
+};
+type WithdrawResult = record { withdrawal_id : nat64 };
+// Lifecycle state of a withdrawal. The burn is the commit point; thereafter the
+// owed XRP is delivered (Confirmed), re-minted (Refunded), or stuck (Failed).
+type WithdrawalState = variant {
+  // Burn committed on the ledger — the owed obligation now exists.
+  Burned : record { block : nat64 };
+  // Stuck, needs operator attention (still owed until refunded).
+  Failed : record { reason : text };
+  // Undeliverable — the burned amount was re-minted to the user.
+  Refunded : record { block : nat64 };
+  // Delivered (tesSUCCESS) — obligation discharged.
+  Confirmed : record { ledger_index : nat32; tx_hash : text };
+  // Intent committed, burn not yet done (no obligation yet).
+  Requested;
+  // Signed + submitted to rippled. `attempts` counts (re)submissions.
+  Submitted : record {
+    attempts : nat32;
+    local_tx_hash : text;
+    last_ledger_sequence : nat32;
+    sequence : nat32;
+  };
+};
+// A withdrawal's status — visible only to its owner or governance (don't leak
+// other users' withdrawals or even their existence).
+type WithdrawalView = record {
+  id : nat64;
+  destination : text;
+  destination_tag : opt nat32;
+  state : WithdrawalState;
+  amount : nat;
+};
+service : (InitArg) -> {
+  // Advance the withdrawal engine one unit of work (governance — also the manual
+  // nudge for deterministic e2e tests; in production a timer drives this).
+  drive_withdrawals : () -> (Result);
+  // Run a reconcile cycle on demand (governance). Returns the verdict string.
+  force_reconcile : () -> (Result);
+  // Return (allocating on first call) the caller's deposit address + tag. Idempotent
+  // per `(caller, subaccount)`. Allowed while halted (deposits may still arrive; it
+  // is minting that halts).
+  get_deposit_info : (opt blob) -> (Result_1);
+  // Public minter status (no registry contents — that mapping is private).
+  get_minter_info : () -> (MinterInfo) query;
+  get_withdrawal_status : (nat64) -> (opt WithdrawalView) query;
+  halt : (text) -> (Result_2);
+  // List quarantined deposits (governance only).
+  list_quarantine : (nat32) -> (Result_3) query;
+  // Notify the minter of a deposit transaction hash to verify and credit.
+  notify_deposit : (text) -> (Result_4);
+  // Resolve a quarantined deposit (governance): refund-to-source or attribute-and-
+  // mint. Capped at the verified delivered amount; consumable exactly once.
+  recover_quarantine : (text, RecoveryAction) -> (Result);
+  // Reset the transient single-flight/concurrency guards (governance) — mid-session
+  // recovery if a trap leaked `reconcile_running` / the verification counter (Drop
+  // does not run on an IC trap). Does NOT touch the in-flight withdrawal slot.
+  reset_runtime_guards : () -> (Result_2);
+  resume : () -> (Result_2);
+  // Burn ckXRP and withdraw native XRP. Requires a prior `icrc2_approve` of the
+  // minter for `amount`. Returns a withdrawal id to poll; the burn + XRPL Payment
+  // are driven asynchronously (idempotently) by the withdrawal engine.
+  withdraw_xrp : (WithdrawArg) -> (Result_5);
+  xrp_transform_account : (TransformArgs) -> (HttpResponse) query;
+  xrp_transform_server : (TransformArgs) -> (HttpResponse) query;
+  xrp_transform_submit : (TransformArgs) -> (HttpResponse) query;
+  xrp_transform_tx : (TransformArgs) -> (HttpResponse) query;
+}

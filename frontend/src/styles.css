@@ -1,0 +1,589 @@
+/* ckXRP bridge console.
+ * Intent: a crypto-native person moving real value across two ledgers (XRPL <-> IC)
+ *   via threshold keys; they need to SEE the mechanism work. Feel: a precise
+ *   cryptographic settlement instrument, not a DeFi casino.
+ * Palette: the ledger gone dark (ink-navy), a validated-cyan signal, restrained
+ *   drop-gold for the XRP asset. Depth: borders-only. Type: IBM Plex (institutional
+ *   computing); all amounts/addresses/tags/hashes are mono + tabular.
+ */
+:root {
+  /* surfaces — whisper-quiet elevation, same hue, only lightness shifts */
+  --ledger-ink: #0a0e16; /* canvas */
+  --ledger-ink-raised: #11161f; /* panels */
+  --ledger-ink-high: #161c27; /* raised-on-panel (e.g. ticket) */
+  --ledger-ink-inset: #070a10; /* inputs, inset to receive content */
+
+  /* the crossing rail */
+  --rail-track: #1b2330;
+  --rail-track-lit: #243245;
+
+  /* signal + asset */
+  --validated: #36cfe0; /* cyan — a validated/confirmed crossing */
+  --validated-glow: rgba(54, 207, 224, 0.16);
+  --drop: #c79a52; /* restrained gold — the XRP asset / drops of value */
+
+  /* text hierarchy */
+  --ink-bright: #eef2f7;
+  --ink: #b4bdca;
+  --ink-dim: #79828f;
+  --ink-faint: #49515e;
+
+  /* borders — low opacity, findable not loud */
+  --edge: rgba(156, 176, 208, 0.09);
+  --edge-soft: rgba(156, 176, 208, 0.055);
+  --edge-strong: rgba(156, 176, 208, 0.18);
+  --focus: rgba(54, 207, 224, 0.55);
+
+  /* semantic status */
+  --confirmed: #54a872;
+  --in-flight: #e0b24a;
+  --halted: #e0594f;
+
+  /* radii + spacing base (4px) */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --sp: 4px;
+
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", monospace;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+body {
+  background: var(--ledger-ink);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  /* faint ledger-rule texture in the canvas */
+  background-image: linear-gradient(rgba(156, 176, 208, 0.014) 1px, transparent 1px);
+  background-size: 100% 28px;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+input {
+  font-family: var(--mono);
+}
+::selection {
+  background: var(--validated-glow);
+}
+
+/* ── shell ───────────────────────────────────────────────────────────────── */
+.console {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 28px 20px 80px;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 20px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--edge);
+}
+.wordmark {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-bright);
+  font-size: 16px;
+}
+.wordmark .ck {
+  color: var(--validated);
+}
+.wordmark .tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  padding: 2px 7px;
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-dim);
+}
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--confirmed);
+  box-shadow: 0 0 0 3px rgba(84, 168, 114, 0.14);
+}
+
+/* ── balance readout (instrument) ───────────────────────────────────────── */
+.readout {
+  border: 1px solid var(--edge);
+  border-radius: var(--r-lg);
+  background: var(--ledger-ink-raised);
+  padding: 20px 22px;
+  margin-bottom: 22px;
+}
+.readout .label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  margin-bottom: 8px;
+}
+.amount {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-bright);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.amount .whole {
+  font-size: 34px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+.amount .frac {
+  font-size: 20px;
+  color: var(--ink-dim);
+}
+.amount .unit {
+  font-size: 13px;
+  color: var(--drop);
+  letter-spacing: 0.04em;
+  margin-left: 4px;
+}
+.backing {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--edge-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-dim);
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.backing b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* ── direction toggle ───────────────────────────────────────────────────── */
+.dir {
+  display: inline-flex;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  padding: 3px;
+  margin-bottom: 18px;
+  background: var(--ledger-ink-inset);
+}
+.dir button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-dim);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 7px 18px;
+  border-radius: 999px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.dir button.active {
+  color: var(--ledger-ink);
+  background: var(--validated);
+}
+.dir button:not(.active):hover {
+  color: var(--ink-bright);
+}
+
+/* ── the crossing rail (signature) ──────────────────────────────────────── */
+.rail {
+  border: 1px solid var(--edge);
+  border-radius: var(--r-lg);
+  background: var(--ledger-ink-raised);
+  padding: 26px 26px 22px;
+  margin-bottom: 18px;
+}
+.rail-track {
+  display: grid;
+  grid-template-columns: auto 1fr auto 1fr auto;
+  align-items: start;
+  gap: 0;
+}
+.node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  width: 128px;
+}
+.node .name,
+.node .sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node .ring {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  border: 1.5px solid var(--edge-strong);
+  display: grid;
+  place-items: center;
+  color: var(--ink-dim);
+  background: var(--ledger-ink-inset);
+  font-family: var(--mono);
+  font-size: 11px;
+  transition: all 0.3s ease;
+}
+.node.on .ring {
+  border-color: var(--validated);
+  color: var(--validated);
+  box-shadow: 0 0 0 4px var(--validated-glow);
+}
+.node.asset .ring {
+  border-color: var(--edge-strong);
+}
+.node.on.asset .ring {
+  border-color: var(--drop);
+  color: var(--drop);
+  box-shadow: 0 0 0 4px rgba(199, 154, 82, 0.14);
+}
+.node .name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.node .sub {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-faint);
+  letter-spacing: 0.02em;
+}
+.node.on .name {
+  color: var(--ink-bright);
+}
+.seg {
+  height: 2px;
+  background: var(--rail-track);
+  position: relative;
+  border-radius: 2px;
+  overflow: hidden;
+  margin: 21px 6px 0;
+}
+.seg.flow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--validated), transparent);
+  width: 50%;
+  animation: flow 1.4s linear infinite;
+}
+.seg.done {
+  background: var(--validated);
+}
+@keyframes flow {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
+.rail-status {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--edge-soft);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 22px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+.rail-status .pip {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+}
+.pip.idle {
+  background: var(--ink-faint);
+}
+.pip.flight {
+  background: var(--in-flight);
+  animation: pulse 1.1s ease-in-out infinite;
+}
+.pip.ok {
+  background: var(--confirmed);
+}
+.pip.bad {
+  background: var(--halted);
+}
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.rail-status .hash {
+  margin-left: auto;
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+/* ── action panel ───────────────────────────────────────────────────────── */
+.panel {
+  border: 1px solid var(--edge);
+  border-radius: var(--r-lg);
+  background: var(--ledger-ink-raised);
+  padding: 22px;
+}
+.field {
+  margin-bottom: 16px;
+}
+.field > label {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  margin-bottom: 7px;
+}
+.input {
+  width: 100%;
+  border: 1px solid var(--edge);
+  background: var(--ledger-ink-inset);
+  color: var(--ink-bright);
+  border-radius: var(--r-sm);
+  padding: 11px 12px;
+  font-family: var(--mono);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.input::placeholder {
+  color: var(--ink-faint);
+}
+.input:focus {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px var(--validated-glow);
+}
+.input.amount-in {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* the destination tag rendered as a claim ticket */
+.ticket {
+  border: 1px dashed var(--edge-strong);
+  border-radius: var(--r-md);
+  background: var(--ledger-ink-high);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ticket .meta {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+.ticket .tagnum {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--drop);
+  letter-spacing: 0.04em;
+}
+
+/* an address / hash row with copy */
+.addr {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-sm);
+  background: var(--ledger-ink-inset);
+  padding: 9px 11px;
+}
+.addr code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-bright);
+  word-break: break-all;
+  flex: 1;
+}
+.copy {
+  border: 1px solid var(--edge);
+  background: transparent;
+  color: var(--ink-dim);
+  border-radius: var(--r-sm);
+  padding: 5px 9px;
+  font-size: 11px;
+  font-family: var(--mono);
+  flex: none;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+.copy:hover {
+  color: var(--validated);
+  border-color: var(--focus);
+}
+
+.hint {
+  font-size: 12px;
+  color: var(--ink-dim);
+  line-height: 1.55;
+  margin: 4px 0 16px;
+}
+.hint b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* primary action button */
+.btn {
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  padding: 13px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--validated);
+  color: var(--ledger-ink);
+  transition: filter 0.15s ease, opacity 0.15s ease;
+}
+.btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.btn.ghost {
+  background: transparent;
+  border-color: var(--edge-strong);
+  color: var(--ink);
+}
+.btn.ghost:hover:not(:disabled) {
+  border-color: var(--focus);
+  color: var(--ink-bright);
+  filter: none;
+}
+
+.note {
+  margin-top: 14px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 11px 13px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--edge);
+}
+.note.ok {
+  color: var(--confirmed);
+  border-color: rgba(84, 168, 114, 0.3);
+}
+.note.bad {
+  color: var(--halted);
+  border-color: rgba(224, 89, 79, 0.3);
+}
+.note.info {
+  color: var(--ink);
+}
+
+/* ── gate (logged out) ──────────────────────────────────────────────────── */
+.gate {
+  max-width: 460px;
+  margin: 14vh auto 0;
+  text-align: center;
+  padding: 0 20px;
+}
+.gate h1 {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--ink-bright);
+  margin: 0 0 8px;
+}
+.gate h1 .ck {
+  color: var(--validated);
+}
+.gate p {
+  color: var(--ink-dim);
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 0 auto 28px;
+  max-width: 380px;
+}
+.gate .crossing {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-faint);
+  letter-spacing: 0.04em;
+  margin-bottom: 28px;
+}
+.gate .crossing .x {
+  color: var(--drop);
+}
+.gate .crossing .c {
+  color: var(--validated);
+}
+.gate .btn {
+  max-width: 280px;
+  margin: 0 auto;
+}
+.disclaimer {
+  margin-top: 40px;
+  font-size: 11px;
+  color: var(--ink-faint);
+  line-height: 1.6;
+}
+
+.spin {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--edge-strong);
+  border-top-color: var(--validated);
+  border-radius: 999px;
+  animation: spin 0.7s linear infinite;
+  vertical-align: -2px;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
