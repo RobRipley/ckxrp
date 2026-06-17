@@ -1,0 +1,43 @@
+# ckXRP — Cargo workspace.
+#
+# Two crates, mirroring ckBTC/ckETH's split of concerns:
+#   - xrpl-core: PURE XRPL primitives (address/codec/sign), zero IC dependencies,
+#     locked byte-for-byte against xrpl.js golden vectors. Auditable in isolation.
+#   - minter:    the ckXRP minter canister (IC-coupled: threshold Ed25519, rippled
+#     HTTPS outcalls, ICRC ledger client, deposit/withdraw state machines).
+[workspace]
+resolver = "2"
+members = ["crates/xrpl-core", "crates/minter"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/RobRipley/ckxrp"
+rust-version = "1.85"
+
+# Shared dependency versions, pinned once for the whole workspace.
+[workspace.dependencies]
+# Pure crypto / codec (wasm32-unknown-unknown compatible).
+ripemd = "0.1"
+sha2 = "0.10"
+bs58 = { version = "0.5", features = ["check"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# IC canister stack. ic-cdk 0.17 retains the classic `api::call::call` /
+# `api::management_canister::http_request` surface the ported rail targets.
+candid = "0.10"
+ic-cdk = "0.17"
+ic-cdk-timers = "0.11"
+ic-stable-structures = "0.6"
+icrc-ledger-types = "0.1"
+num-traits = "0.2"
+async-trait = "0.1"
+
+[profile.release]
+# Canister wasm: optimize for size, abort on panic (no unwinding in wasm).
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

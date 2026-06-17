@@ -1,0 +1,23 @@
+# xrpl-core — pure XRPL primitives for ckXRP.
+#
+# Address derivation, the native-XRP Payment binary codec, and the XRPL signing /
+# tx-hash message construction. NO Internet Computer dependencies: this crate is
+# the byte-level lock on the XRPL integration and is auditable on its own.
+# `cargo test -p xrpl-core` runs the xrpl.js golden vectors (testdata/xrp_kat.json).
+[package]
+name = "xrpl-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Pure, golden-vector-locked XRP Ledger primitives (address, codec, signing) for ckXRP"
+
+[dependencies]
+ripemd.workspace = true
+sha2.workspace = true
+bs58.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+hex.workspace = true
