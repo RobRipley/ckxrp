@@ -3,7 +3,8 @@
 //! P1 scope: the PURE custody-Payment builder + reserve math (no async, no
 //! signing) so the financial logic is unit-tested directly. P3 layers the FSM on
 //! top: validate → durable intent → burn → durable Sequence allocation → sign →
-//! submit → confirm / same-sequence retry / terminal refund.
+//! submit-once → confirm / refund-on-expiry (re-mint + reuse the unconsumed
+//! sequence) / terminal refund-on-tec.
 
 use candid::Principal;
 
