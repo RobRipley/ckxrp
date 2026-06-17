@@ -21,6 +21,11 @@ use xrpl_core::{
 /// Ledgers past LastLedgerSequence before a not-found tx is declared expired.
 pub const LLS_MARGIN: u32 = 5;
 
+/// Polls of the "sequence advanced but our tx not yet indexed" case before it is
+/// escalated to an operator anomaly. The node's `tx` index lags `account_info` by
+/// seconds; this bounds the wait without false-alarming a fast confirm.
+pub const MAX_CONFIRM_POLLS: u32 = 10;
+
 /// Burn attempts before a withdrawal whose burn keeps failing is terminalized
 /// (so it can't pin the engine head). Nothing is burned, so the user keeps ckXRP.
 pub const MAX_BURN_ATTEMPTS: u32 = 5;
@@ -159,8 +164,13 @@ pub enum ConfirmDecision {
     RefundReuseSequence,
     /// Not enough evidence yet (within the LLS window) — wait and re-check.
     StillPending,
-    /// Anomaly (sequence advanced past ours but our tx is not found) — route to a
-    /// human; never act blindly on an irreversible payout.
+    /// Our sequence was consumed (so our own tx almost certainly landed — we are the
+    /// only signer) but the node's `tx` index hasn't surfaced our hash yet. Keep
+    /// polling (the index lags `account_info`); do NOT treat this as an anomaly.
+    AwaitConfirmation,
+    /// Anomaly: the sequence advanced past ours and our hash STILL isn't found after
+    /// repeated polls (key compromise or a hash bug) — route to a human; never act
+    /// blindly on an irreversible payout.
     NeedsOperator { reason: String },
 }
 
@@ -173,6 +183,9 @@ pub enum ConfirmDecision {
 /// - `our_sequence`  — the sequence we signed with.
 /// - `account_sequence` — the account's current next sequence (account_info).
 /// - `current_ledger`, `last_ledger_sequence`, `lls_margin` — expiry evidence.
+/// - `confirm_polls`, `max_confirm_polls` — how many times we've polled the
+///   sequence-advanced-but-not-found case (bounds the index-lag wait).
+#[allow(clippy::too_many_arguments)]
 pub fn decide_withdraw_confirm(
     status: XrpTxStatus,
     our_sequence: u32,
@@ -180,19 +193,27 @@ pub fn decide_withdraw_confirm(
     current_ledger: u32,
     last_ledger_sequence: u32,
     lls_margin: u32,
+    confirm_polls: u32,
+    max_confirm_polls: u32,
 ) -> ConfirmDecision {
     match status {
         XrpTxStatus::Validated { ledger_index } => ConfirmDecision::Confirmed { ledger_index },
         XrpTxStatus::Failed => ConfirmDecision::FailedRefund, // landed tec, terminal
         XrpTxStatus::NotFound => {
             if account_sequence > our_sequence {
-                // The sequence was consumed but our hash is not in a validated
-                // ledger — anomaly (we are the only signer). Do not refund (the
-                // consuming tx may have paid out); escalate.
-                ConfirmDecision::NeedsOperator {
-                    reason: format!(
-                        "account sequence {account_sequence} advanced past ours {our_sequence} but tx not found"
-                    ),
+                // Our sequence was consumed. We are the ONLY signer for custody, so
+                // it is almost certainly OUR tx and the node's `tx` index simply
+                // lags `account_info` — keep polling our hash rather than declaring
+                // a false anomaly (which would mislabel every fast-confirmed
+                // withdrawal). Escalate only if it never surfaces.
+                if confirm_polls >= max_confirm_polls {
+                    ConfirmDecision::NeedsOperator {
+                        reason: format!(
+                            "account sequence {account_sequence} advanced past ours {our_sequence} but tx still not found after {confirm_polls} polls"
+                        ),
+                    }
+                } else {
+                    ConfirmDecision::AwaitConfirmation
                 }
             } else if current_ledger > last_ledger_sequence.saturating_add(lls_margin) {
                 // LLS safely past AND the sequence was not consumed → the signed tx
@@ -259,6 +280,14 @@ pub fn request_withdraw(
     Ok(id)
 }
 
+/// RAII guard releasing the withdrawal-engine single-flight slot on every exit.
+struct DriveGuard;
+impl Drop for DriveGuard {
+    fn drop(&mut self) {
+        state::end_drive();
+    }
+}
+
 /// Drive the withdrawal engine one unit of work (intended to run on a timer). One
 /// action per tick keeps the multi-await machinery serialized and simple:
 ///   1. complete a `Requested` burn (idempotent), or
@@ -272,6 +301,13 @@ pub async fn drive_once(
     custody_address: &str,
     now: u64,
 ) -> Result<DriveAction, String> {
+    // Single-flight: the timer and a manual drive (or overlapping ticks) must not
+    // execute the FSM steps concurrently — that races the in-flight slot/confirm.
+    if !state::try_begin_drive() {
+        return Ok(DriveAction::Idle);
+    }
+    let _drive_guard = DriveGuard;
+
     // Block new commit points while halted (the halt matrix) OR while an operator
     // hold is set (a withdrawal anomaly under investigation). The confirm/refund
     // machinery (step 3) keeps running so in-flight withdrawals still terminalize.
@@ -357,8 +393,16 @@ pub async fn drive_once(
         }
     }
 
-    // 3. Confirm the in-flight withdrawal.
-    if let Some(id) = state::in_flight_withdrawal() {
+    // 3. Confirm the in-flight withdrawal. Re-derive the slot from a Submitted
+    //    record if a trap/upgrade orphaned it (saga-resume safety net), so a
+    //    submitted-but-unconfirmed withdrawal can never get stranded.
+    let in_flight = state::in_flight_withdrawal().or_else(|| {
+        state::first_submitted_withdrawal().map(|rec| {
+            state::try_set_in_flight(rec.id);
+            rec.id
+        })
+    });
+    if let Some(id) = in_flight {
         return confirm_in_flight(rippled, ledger, cfg, custody_address, id, now).await;
     }
 
@@ -503,13 +547,18 @@ async fn confirm_in_flight(
     _now: u64,
 ) -> Result<DriveAction, String> {
     let rec = state::get_withdrawal(id).ok_or("in-flight withdrawal missing")?;
-    let (sequence, lls, local_hash) = match &rec.state {
+    let (sequence, lls, local_hash, polls) = match &rec.state {
         WithdrawalState::Submitted {
             sequence,
             last_ledger_sequence,
             local_tx_hash,
-            ..
-        } => (*sequence, *last_ledger_sequence, local_tx_hash.clone()),
+            attempts,
+        } => (
+            *sequence,
+            *last_ledger_sequence,
+            local_tx_hash.clone(),
+            *attempts,
+        ),
         _ => {
             // Not actually submitted (shouldn't happen) — release the slot.
             state::clear_in_flight();
@@ -526,9 +575,26 @@ async fn confirm_in_flight(
         acct.ledger_index,
         lls,
         LLS_MARGIN,
+        polls,
+        MAX_CONFIRM_POLLS,
     );
 
     match decision {
+        ConfirmDecision::AwaitConfirmation => {
+            // Our tx almost certainly landed (we are the only signer) but the node's
+            // index lags. Bump the poll counter and keep waiting; do NOT advance the
+            // sequence or clear the in-flight slot.
+            finalize(
+                id,
+                WithdrawalState::Submitted {
+                    sequence,
+                    last_ledger_sequence: lls,
+                    local_tx_hash: local_hash,
+                    attempts: polls.saturating_add(1),
+                },
+            );
+            Ok(DriveAction::Pending(id))
+        }
         ConfirmDecision::Confirmed { ledger_index } => {
             finalize(
                 id,
@@ -605,7 +671,9 @@ mod confirm_tests {
     use super::*;
 
     const MARGIN: u32 = 5;
+    const MAX_POLLS: u32 = 10;
 
+    // Helper for the common (non-escalation) cases: 0 polls so far.
     fn decide(
         status: XrpTxStatus,
         our_seq: u32,
@@ -613,7 +681,7 @@ mod confirm_tests {
         ledger: u32,
         lls: u32,
     ) -> ConfirmDecision {
-        decide_withdraw_confirm(status, our_seq, acct_seq, ledger, lls, MARGIN)
+        decide_withdraw_confirm(status, our_seq, acct_seq, ledger, lls, MARGIN, 0, MAX_POLLS)
     }
 
     #[test]
@@ -675,9 +743,25 @@ mod confirm_tests {
     }
 
     #[test]
-    fn sequence_advanced_but_tx_missing_is_an_anomaly() {
-        assert!(matches!(
+    fn sequence_advanced_polls_before_escalating() {
+        // Sequence advanced + our hash not found yet: this is almost certainly our
+        // OWN tx with a lagging index, so we keep polling rather than false-alarming.
+        assert_eq!(
             decide(XrpTxStatus::NotFound, 50, 99, 9_000_081, 9_000_075),
+            ConfirmDecision::AwaitConfirmation
+        );
+        // Only after the hash never surfaces across MAX polls is it a real anomaly.
+        assert!(matches!(
+            decide_withdraw_confirm(
+                XrpTxStatus::NotFound,
+                50,
+                99,
+                9_000_081,
+                9_000_075,
+                MARGIN,
+                MAX_POLLS,
+                MAX_POLLS
+            ),
             ConfirmDecision::NeedsOperator { .. }
         ));
     }
@@ -968,12 +1052,20 @@ mod driver_tests {
         block_on(drive_once(&rippled, &ledger, &signer, &c, &custody, 1)).unwrap(); // burn (seq -> 10)
         block_on(drive_once(&rippled, &ledger, &signer, &c, &custody, 2)).unwrap(); // submit (our seq 10)
                                                                                     // Anomaly: the account sequence advanced to 15 but our tx is not found.
+                                                                                    // The confirm POLLS first (our own tx, lagging index); only after the hash
+                                                                                    // never surfaces across MAX_CONFIRM_POLLS does it escalate to a hold.
         rippled.set_tx_status(XrpTxStatus::NotFound);
         rippled.set_account(acct(15, 1_000_000_000, 9_000_010));
-        assert_eq!(
-            block_on(drive_once(&rippled, &ledger, &signer, &c, &custody, 3)).unwrap(),
-            DriveAction::Failed(id)
-        );
+        let mut failed = None;
+        for tick in 3..30 {
+            if let DriveAction::Failed(x) =
+                block_on(drive_once(&rippled, &ledger, &signer, &c, &custody, tick)).unwrap()
+            {
+                failed = Some(x);
+                break;
+            }
+        }
+        assert_eq!(failed, Some(id), "escalates to Failed after polling");
         assert!(state::operator_hold(), "anomaly sets the operator hold");
         assert_eq!(
             state::runtime().custody_next_sequence,
