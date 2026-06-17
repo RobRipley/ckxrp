@@ -7,7 +7,7 @@
 
 use candid::Principal;
 
-use crate::clients::{LedgerClient, RippledClient, ThresholdSigner};
+use crate::clients::{LedgerClient, LedgerError, RippledClient, ThresholdSigner};
 use crate::state::events::Event;
 use crate::state::{self, Config, WithdrawalKind, WithdrawalRecord, WithdrawalState};
 use crate::types::{Drops, StorableAccount, TxHash};
@@ -19,6 +19,10 @@ use xrpl_core::{
 
 /// Ledgers past LastLedgerSequence before a not-found tx is declared expired.
 pub const LLS_MARGIN: u32 = 5;
+
+/// Burn attempts before a withdrawal whose burn keeps failing is terminalized
+/// (so it can't pin the engine head). Nothing is burned, so the user keeps ckXRP.
+pub const MAX_BURN_ATTEMPTS: u32 = 5;
 
 /// Max valid drops (1e17 = 100 billion XRP, total supply). Guards the `Amount`
 /// encoding so a buggy/lying RPC balance can never feed an out-of-range value in.
@@ -247,6 +251,7 @@ pub fn request_withdraw(
         destination_tag,
         send_drops,
         created_at_time: now,
+        burn_attempts: 0,
         state: WithdrawalState::Requested,
     });
     state::append_event(Event::WithdrawalRequested { id, amount });
@@ -266,16 +271,16 @@ pub async fn drive_once(
     custody_address: &str,
     now: u64,
 ) -> Result<DriveAction, String> {
-    // Halt matrix: while halted, block new commit points (burns) and new signs,
-    // but keep the confirm/refund machinery (step 3) running so in-flight
-    // withdrawals still reach a terminal state.
-    let halted = state::is_halted();
+    // Block new commit points while halted (the halt matrix) OR while an operator
+    // hold is set (a withdrawal anomaly under investigation). The confirm/refund
+    // machinery (step 3) keeps running so in-flight withdrawals still terminalize.
+    let blocked = state::is_halted() || state::operator_hold();
 
     // 1. Complete a committed-but-unburned withdrawal (the post-intent burn).
-    if !halted {
+    if !blocked {
         if let Some(rec) = state::first_requested_withdrawal() {
             let from = StorableAccount::new(rec.owner, rec.subaccount);
-            let block = ledger
+            match ledger
                 .burn_from(
                     from,
                     rec.amount,
@@ -283,24 +288,60 @@ pub async fn drive_once(
                     rec.created_at_time,
                 )
                 .await
-                .map_err(|e| format!("burn failed: {e:?}"))?;
-            // First trap-free action after the await: durable Burned + owed.
-            if let Some(mut r) = state::get_withdrawal(rec.id) {
-                r.state = WithdrawalState::Burned { block };
-                state::put_withdrawal(r);
-                state::add_owed(rec.amount);
-                state::append_event(Event::BurnAccepted {
-                    id: rec.id,
-                    amount: rec.amount,
-                    block,
-                });
+            {
+                Ok(block) => {
+                    // CAS: record the owed obligation + BurnAccepted exactly once,
+                    // even if a concurrent tick ran a duplicate (deduped) burn.
+                    if state::burn_withdrawal_cas(rec.id, block) {
+                        state::add_owed(rec.amount);
+                        state::append_event(Event::BurnAccepted {
+                            id: rec.id,
+                            amount: rec.amount,
+                            block,
+                        });
+                    }
+                    return Ok(DriveAction::Burned(rec.id));
+                }
+                Err(LedgerError::TimestampOutOfWindow) => {
+                    // The burn's created_at_time aged out of the ledger window — the
+                    // burn definitively did NOT apply (the user still holds their
+                    // ckXRP). Terminate this withdrawal so it can't pin the engine
+                    // head; the user can withdraw again.
+                    let reason = "burn timestamp aged out of ledger window".to_string();
+                    finalize(
+                        rec.id,
+                        WithdrawalState::Failed {
+                            reason: reason.clone(),
+                        },
+                    );
+                    state::append_event(Event::WithdrawalFailed { id: rec.id, reason });
+                    return Ok(DriveAction::Failed(rec.id));
+                }
+                Err(e) => {
+                    // A persistently-failing burn (e.g. the user revoked their
+                    // ICRC-2 approval) must not pin the engine head. Bound attempts;
+                    // on exhaustion terminate it (nothing was burned — the user keeps
+                    // their ckXRP). Before the bound, surface the error to retry.
+                    let n = state::bump_burn_attempts(rec.id);
+                    if n >= MAX_BURN_ATTEMPTS {
+                        let reason = format!("burn failed {n}x: {e:?}");
+                        finalize(
+                            rec.id,
+                            WithdrawalState::Failed {
+                                reason: reason.clone(),
+                            },
+                        );
+                        state::append_event(Event::WithdrawalFailed { id: rec.id, reason });
+                        return Ok(DriveAction::Failed(rec.id));
+                    }
+                    return Err(format!("burn failed (attempt {n}): {e:?}"));
+                }
             }
-            return Ok(DriveAction::Burned(rec.id));
         }
     }
 
     // 2. Sign + submit the oldest Burned withdrawal, if nothing is in flight.
-    if !halted && state::in_flight_withdrawal().is_none() {
+    if !blocked && state::in_flight_withdrawal().is_none() {
         if let Some(rec) = state::first_burned_withdrawal() {
             if !state::try_set_in_flight(rec.id) {
                 return Ok(DriveAction::Idle); // lost the race; another tick has it
@@ -507,12 +548,14 @@ async fn confirm_in_flight(
             Ok(DriveAction::Confirmed(id))
         }
         ConfirmDecision::FailedRefund => {
-            // Landed tec: the fee was burned, the sequence consumed.
+            // Landed tec: the fee was burned, the sequence consumed. Settle FIRST
+            // (the refund mint can fail and `?` out), then record the destroyed fee
+            // exactly once on the terminal transition.
+            let action = settle_undeliverable(ledger, &rec).await?;
             state::append_event(Event::FeeDestroyed {
                 drops: cfg.fee_drops,
                 context: format!("landed tec on withdrawal {id}"),
             });
-            let action = settle_undeliverable(ledger, &rec).await?;
             state::advance_sequence();
             state::clear_in_flight();
             Ok(action)
@@ -527,8 +570,16 @@ async fn confirm_in_flight(
         }
         ConfirmDecision::StillPending => Ok(DriveAction::Pending(id)),
         ConfirmDecision::NeedsOperator { reason } => {
-            // Anomaly: mark Failed and LEAVE in-flight set so the queue is blocked
-            // (no new signing) until governance resolves it.
+            // Anomaly: the chain's sequence advanced past ours but our tx hash is
+            // not in a validated ledger (our tx may have landed and the single
+            // cluster lied/lagged, or something else signed). Do NOT auto-refund
+            // (that could double-pay). Re-sync the local Sequence to the chain (it
+            // WAS consumed, so future withdrawals must not reuse it), set an
+            // operator hold (blocks new burns/signs — survives the Failed state,
+            // unlike the cleared in-flight slot), and surface for investigation.
+            state::set_sequence(acct.sequence);
+            state::set_operator_hold(true);
+            state::clear_in_flight();
             finalize(
                 id,
                 WithdrawalState::Failed {
@@ -897,6 +948,46 @@ mod driver_tests {
             ),
             "id2 must wait while id1 is in flight"
         );
+    }
+
+    #[test]
+    fn needs_operator_anomaly_holds_resyncs_sequence_and_blocks_queue() {
+        // Review fix (high): a sequence-advanced-but-tx-missing anomaly must NOT
+        // strand the engine. It re-syncs the local Sequence to the chain, sets an
+        // operator hold (which survives the Failed state, unlike the in-flight
+        // slot), clears in-flight, and blocks new burns/signs until governance acts.
+        state::reset_for_test();
+        let c = cfg();
+        let id = request_withdraw(owner(), None, 1_000_000, DEST.into(), None, 1, &c).unwrap();
+        let ledger = FakeLedger::default();
+        ledger.set_supply(5_000_000);
+        let signer = FakeSigner::default();
+        let custody = signer.address();
+        let rippled = funded(10, 9_000_000);
+        block_on(drive_once(&rippled, &ledger, &signer, &c, &custody, 1)).unwrap(); // burn (seq -> 10)
+        block_on(drive_once(&rippled, &ledger, &signer, &c, &custody, 2)).unwrap(); // submit (our seq 10)
+                                                                                    // Anomaly: the account sequence advanced to 15 but our tx is not found.
+        rippled.set_tx_status(XrpTxStatus::NotFound);
+        rippled.set_account(acct(15, 1_000_000_000, 9_000_010));
+        assert_eq!(
+            block_on(drive_once(&rippled, &ledger, &signer, &c, &custody, 3)).unwrap(),
+            DriveAction::Failed(id)
+        );
+        assert!(state::operator_hold(), "anomaly sets the operator hold");
+        assert_eq!(
+            state::runtime().custody_next_sequence,
+            Some(15),
+            "local Sequence re-synced to the chain"
+        );
+        assert_eq!(state::in_flight_withdrawal(), None, "in-flight cleared");
+        // A new withdrawal is NOT signed while the hold is set.
+        let _id2 = request_withdraw(owner(), None, 1_000_000, DEST.into(), None, 4, &c).unwrap();
+        assert_eq!(
+            block_on(drive_once(&rippled, &ledger, &signer, &c, &custody, 5)).unwrap(),
+            DriveAction::Idle,
+            "operator hold blocks new burns/signs"
+        );
+        state::set_operator_hold(false); // cleanup for other tests on this thread
     }
 }
 

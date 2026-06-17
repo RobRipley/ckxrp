@@ -7,10 +7,11 @@
 
 It was developed adversarially: an initial **design review** (78 findings across
 five lenses → a prioritized must-fix list, folded into
-[the design](superpowers/specs/2026-06-16-ckxrp-minter-design.md)) and a
-**code review** of the committed deposit/invariant/async layer (10 confirmed
-findings — all fixed; see the `fix:` commit). Findings and their dispositions are
-referenced inline below.
+[the design](superpowers/specs/2026-06-16-ckxrp-minter-design.md)) and **two code
+reviews** of the committed implementation — the deposit/invariant/async layer
+(10 confirmed findings) and the withdraw/recovery/sequence layer (9 confirmed,
+incl. **2 critical recovery races**) — **all fixed**. Findings and their
+dispositions are referenced inline below.
 
 ---
 
@@ -103,7 +104,17 @@ value. The audit will expect named numbers here, not "Phase 2 will fix it."
   halted but keeps confirm/refund running (the halt matrix).
 - **Single-flight everywhere:** in-flight verification cap (cycle-drain guard);
   one withdrawal in flight at a time; the reconcile timer has a single-flight guard
-  so overlapping cycles can't double-count breaches (*code-review fix*).
+  so overlapping cycles can't double-count breaches. The withdraw burn step is a
+  **CAS** (`burn_withdrawal_cas`) so a concurrent tick can't double-count `owed` or
+  the burn tally; a persistently-failing burn is bounded (`MAX_BURN_ATTEMPTS`) so it
+  can't pin the engine head; a sequence anomaly (chain sequence advanced past ours,
+  tx not found) sets a durable **operator hold** + re-syncs the local Sequence
+  rather than stranding the queue (*code-review fixes*).
+- **Guard trap-leak:** IC traps don't run `Drop`, so a trap/upgrade mid-cycle could
+  leak a transient single-flight guard. The transient guards (`reconcile_running`,
+  the verification counter) are reset in `post_upgrade` and via a governance
+  `reset_runtime_guards` endpoint (the in-flight WITHDRAWAL slot is NOT reset — it
+  tracks a real submitted tx the confirm path reconciles) (*code-review fix*).
 - **Untrusted responses:** outcall/ledger data is parsed with total functions
   (no `unwrap`/`expect` on external data); the consensus transforms collapse
   unparseable bodies to a `parse_error` that fails closed.
@@ -142,8 +153,11 @@ visibility.
 
 - **Anonymous principal rejected** on every state-mutating / tag-issuing endpoint.
 - **Governance principal** (stored at init, NOT the canister controllers) gates
-  halt/resume/recover/force-reconcile/drive. Recovery mints are capped at the
-  verified `delivered_amount` and consumable exactly once (refund XOR attribute).
+  halt/resume/recover/force-reconcile/drive/reset-guards. Recovery mints are capped
+  at the verified `delivered_amount` and **consumable exactly once** (refund XOR
+  attribute) — the consumable-once lock is claimed **synchronously before** the mint
+  await (mirroring the deposit FSM), so a concurrent / retried recovery cannot
+  double-mint or both-refund-and-attribute (*code-review critical fix*).
 - **Deposit crediting keys off the on-chain DestinationTag registry**, never the
   caller — so one user cannot notify another's tx hash to credit themselves.
 - **Registry privacy:** `get_deposit_info` returns only the caller's own tag; the

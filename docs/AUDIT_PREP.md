@@ -8,7 +8,7 @@ funds until independently audited.**
 
 ```sh
 rustc --version          # pinned: 1.85+ (developed on 1.92)
-cargo test --workspace   # 125 tests: xrpl-core golden vectors + minter unit/e2e
+cargo test --workspace   # 127 tests: xrpl-core golden vectors + minter unit/e2e
 cargo build --target wasm32-unknown-unknown --release -p ckxrp-minter
 candid-extractor target/wasm32-unknown-unknown/release/ckxrp_minter.wasm \
   > /tmp/ckxrp_minter.did && diff /tmp/ckxrp_minter.did crates/minter/ckxrp_minter.did
@@ -60,7 +60,7 @@ HALT (not auto-correct) on a breach. See `state/invariant.rs` + `management.rs`.
 | `get_deposit_info`, `notify_deposit`, `withdraw_xrp` | non-anonymous caller |
 | `get_minter_info` | public (no registry contents) |
 | `get_withdrawal_status` | owner or governance only |
-| `halt`, `resume`, `force_reconcile`, `drive_withdrawals`, `recover_quarantine`, `list_quarantine` | **governance principal** (NOT controllers) |
+| `halt`, `resume`, `force_reconcile`, `drive_withdrawals`, `recover_quarantine`, `list_quarantine`, `reset_runtime_guards` | **governance principal** (NOT controllers) |
 | `xrp_transform_*` | query shims (consensus transforms) |
 
 ## Trust assumptions

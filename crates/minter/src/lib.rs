@@ -103,6 +103,8 @@ pub struct MinterInfo {
     pub custody_address: Option<String>,
     pub halted: bool,
     pub halt_reason: Option<String>,
+    /// A withdrawal anomaly is under investigation; new burns/signs are paused.
+    pub operator_hold: bool,
     pub ledger_id: Principal,
     pub fee_drops: u64,
     pub min_deposit_drops: u128,
@@ -180,6 +182,12 @@ fn post_upgrade() {
     // Authoritative state lives in stable structures and persists automatically;
     // there is nothing to replay here. Saga-resume against the XRP Ledger is wired
     // by a post-replay timer in a later phase. We deliberately do NOT re-run init.
+    //
+    // Reset the TRANSIENT single-flight/concurrency guards: IC traps don't run
+    // Drop, so a trap/upgrade mid-cycle can leak `reconcile_running` /
+    // `verifications_in_flight`. (The in-flight WITHDRAWAL slot is intentionally
+    // NOT reset — it tracks a real submitted tx the confirm path reconciles.)
+    state::reset_transient_guards();
     start_timers();
 }
 
@@ -359,6 +367,7 @@ fn get_minter_info() -> MinterInfo {
         custody_address: rt.custody_address,
         halted: rt.halted,
         halt_reason: rt.halt_reason,
+        operator_hold: rt.operator_hold,
         ledger_id: cfg.ledger_id,
         fee_drops: cfg.fee_drops,
         min_deposit_drops: cfg.min_deposit_drops,
@@ -384,6 +393,19 @@ fn halt(reason: String) -> Result<(), String> {
 fn resume() -> Result<(), String> {
     require_governance()?;
     state::set_halted(false, None);
+    // Resume also clears a withdrawal operator-hold — governance asserting the
+    // anomaly is investigated/resolved and the engine may sign again.
+    state::set_operator_hold(false);
+    Ok(())
+}
+
+/// Reset the transient single-flight/concurrency guards (governance) — mid-session
+/// recovery if a trap leaked `reconcile_running` / the verification counter (Drop
+/// does not run on an IC trap). Does NOT touch the in-flight withdrawal slot.
+#[ic_cdk::update]
+fn reset_runtime_guards() -> Result<(), String> {
+    require_governance()?;
+    state::reset_transient_guards();
     Ok(())
 }
 

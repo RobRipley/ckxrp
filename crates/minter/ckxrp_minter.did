@@ -47,6 +47,8 @@ type MinterInfo = record {
   consecutive_breaches : nat32;
   halted : bool;
   fee_drops : nat64;
+  // A withdrawal anomaly is under investigation; new burns/signs are paused.
+  operator_hold : bool;
   // Event-log-derived ckXRP supply (minted − burned).
   derived_supply : nat;
 };
@@ -154,6 +156,10 @@ service : (InitArg) -> {
   // Resolve a quarantined deposit (governance): refund-to-source or attribute-and-
   // mint. Capped at the verified delivered amount; consumable exactly once.
   recover_quarantine : (text, RecoveryAction) -> (Result);
+  // Reset the transient single-flight/concurrency guards (governance) — mid-session
+  // recovery if a trap leaked `reconcile_running` / the verification counter (Drop
+  // does not run on an IC trap). Does NOT touch the in-flight withdrawal slot.
+  reset_runtime_guards : () -> (Result_2);
   resume : () -> (Result_2);
   // Burn ckXRP and withdraw native XRP. Requires a prior `icrc2_approve` of the
   // minter for `amount`. Returns a withdrawal id to poll; the burn + XRPL Payment

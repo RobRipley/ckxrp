@@ -65,24 +65,39 @@ pub async fn recover_quarantine(
                 return Err("cannot attribute to the anonymous principal".to_string());
             }
             let account = StorableAccount::new(owner, subaccount);
+            // CLAIM the record SYNCHRONOUSLY before the mint await (mirroring the
+            // deposit FSM's claim-before-await). This — not the memo — is what makes
+            // attribute consumable-exactly-once: a concurrent attribute (to a
+            // different account / a different `now`) or a racing refund observes
+            // `resolved == true` and bails BEFORE minting, so the record can never be
+            // double-minted or both refunded AND attributed.
+            if !state::mark_quarantine_resolved(&h) {
+                return Err("quarantine already being recovered".to_string());
+            }
             // Capped at the verified delivered amount (rec.drops); idempotent mint.
-            let block = ledger
+            match ledger
                 .mint(account, rec.drops, attribute_memo(&h), now)
                 .await
-                .map_err(|e| format!("attribute mint failed: {e:?}"))?;
-            // CAS: append the resolution event exactly once.
-            if state::mark_quarantine_resolved(&h) {
-                state::append_event(Event::QuarantineResolved {
-                    tx_hash: h.0.clone(),
-                    action: "attribute".to_string(),
-                    drops: rec.drops,
-                    minted: rec.drops,
-                });
+            {
+                Ok(block) => {
+                    state::append_event(Event::QuarantineResolved {
+                        tx_hash: h.0.clone(),
+                        action: "attribute".to_string(),
+                        drops: rec.drops,
+                        minted: rec.drops,
+                    });
+                    Ok(format!(
+                        "attributed {} drops to {owner} at block {block}",
+                        rec.drops
+                    ))
+                }
+                Err(e) => {
+                    // Re-open so governance can retry/attribute again (no mint happened
+                    // — or it deduped; either way the record is releasable).
+                    state::reopen_quarantine(&h);
+                    Err(format!("attribute mint failed: {e:?}"))
+                }
             }
-            Ok(format!(
-                "attributed {} drops to {owner} at block {block}",
-                rec.drops
-            ))
         }
         RecoveryAction::RefundToSource => {
             let source = rec
@@ -112,6 +127,7 @@ pub async fn recover_quarantine(
                 destination_tag: None,
                 send_drops: send,
                 created_at_time: now,
+                burn_attempts: 0,
                 // Enter at Burned (there is no ckXRP burn) so the engine signs it.
                 state: WithdrawalState::Burned { block: 0 },
             });
@@ -258,6 +274,52 @@ mod tests {
             1,
         ))
         .is_err());
+    }
+
+    #[test]
+    fn attribute_claims_before_mint_and_reopens_on_failure() {
+        // Review fix (critical): the consumable-once claim is taken BEFORE the mint
+        // await. On mint failure the record is re-opened so governance can retry —
+        // and no ckXRP was minted.
+        state::reset_for_test();
+        quarantine(HASH, 2_000_000, Some(SOURCE));
+        let ledger = FakeLedger::default();
+        ledger.fail_next_mint();
+        let cfg = Config::default();
+        let minter = Principal::from_slice(&[1; 12]);
+        let owner = Principal::from_slice(&[4; 12]);
+        let action = RecoveryAction::AttributeAndMint {
+            owner,
+            subaccount: None,
+        };
+        // First attempt: mint fails -> Err, nothing minted, record re-opened.
+        assert!(block_on(recover_quarantine(
+            &ledger,
+            &cfg,
+            minter,
+            HASH.to_string(),
+            action.clone(),
+            1,
+        ))
+        .is_err());
+        assert_eq!(ledger.supply(), 0);
+        assert!(
+            !state::get_quarantine(&TxHash::normalized(HASH))
+                .unwrap()
+                .resolved,
+            "re-opened for retry"
+        );
+        // Retry: now succeeds exactly once.
+        assert!(block_on(recover_quarantine(
+            &ledger,
+            &cfg,
+            minter,
+            HASH.to_string(),
+            action,
+            2
+        ))
+        .is_ok());
+        assert_eq!(ledger.supply(), 2_000_000);
     }
 
     #[test]

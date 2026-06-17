@@ -141,6 +141,9 @@ pub struct Runtime {
     pub reconcile_running: bool,
     /// Highest validated ledger index a reconcile has run at (monotonic guard).
     pub last_reconcile_ledger_index: u32,
+    /// Set on a withdrawal anomaly (sequence advanced past ours, tx not found):
+    /// blocks new burns/signs until governance investigates + clears it.
+    pub operator_hold: bool,
 }
 
 impl Storable for Runtime {
@@ -272,6 +275,9 @@ pub struct WithdrawalRecord {
     pub destination_tag: Option<u32>,
     pub send_drops: u64,
     pub created_at_time: u64,
+    /// Burn attempts so far (bounds a persistently-failing burn so it can't pin
+    /// the engine head — e.g. the user revoked their ICRC-2 approval).
+    pub burn_attempts: u32,
     pub state: WithdrawalState,
 }
 
@@ -695,6 +701,41 @@ pub fn put_withdrawal(rec: WithdrawalRecord) {
     });
 }
 
+/// Increment a withdrawal's burn-attempt counter; returns the new count (bounds a
+/// persistently-failing burn).
+pub fn bump_burn_attempts(id: u64) -> u32 {
+    WITHDRAWALS.with(|w| {
+        let mut map = w.borrow_mut();
+        match map.get(&id) {
+            Some(mut rec) => {
+                rec.burn_attempts = rec.burn_attempts.saturating_add(1);
+                let n = rec.burn_attempts;
+                map.insert(id, rec);
+                n
+            }
+            None => 0,
+        }
+    })
+}
+
+/// CAS: transition a withdrawal `Requested -> Burned{block}` ONLY if it is still
+/// `Requested`. Returns true iff it transitioned — so the driver records the owed
+/// obligation + `BurnAccepted` event exactly once, even if a concurrent tick ran a
+/// duplicate (ledger-deduped) burn.
+pub fn burn_withdrawal_cas(id: u64, block: u64) -> bool {
+    WITHDRAWALS.with(|w| {
+        let mut map = w.borrow_mut();
+        match map.get(&id) {
+            Some(mut rec) if matches!(rec.state, WithdrawalState::Requested) => {
+                rec.state = WithdrawalState::Burned { block };
+                map.insert(id, rec);
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
 pub fn get_withdrawal(id: u64) -> Option<WithdrawalRecord> {
     WITHDRAWALS.with(|w| w.borrow().get(&id))
 }
@@ -739,6 +780,38 @@ pub fn advance_sequence() {
         rt.custody_next_sequence = Some(s.saturating_add(1));
         set_runtime(rt);
     }
+}
+
+/// Force the local Sequence counter to a value (re-sync to the chain after an
+/// anomaly where the on-chain sequence advanced past ours).
+pub fn set_sequence(seq: u32) {
+    let mut rt = runtime();
+    rt.custody_next_sequence = Some(seq);
+    set_runtime(rt);
+}
+
+/// Operator-hold: set on a withdrawal anomaly; blocks new burns/signs (the drive
+/// engine checks it) until governance investigates and clears it.
+pub fn operator_hold() -> bool {
+    runtime().operator_hold
+}
+
+pub fn set_operator_hold(hold: bool) {
+    let mut rt = runtime();
+    rt.operator_hold = hold;
+    set_runtime(rt);
+}
+
+/// Reset the TRANSIENT single-flight/concurrency guards. IC traps don't run Drop,
+/// so a trap (or an upgrade) mid-cycle can leak `reconcile_running` /
+/// `verifications_in_flight`; this is called from `post_upgrade` and is exposed to
+/// governance for mid-session recovery (the in-flight WITHDRAWAL slot is NOT reset
+/// — it tracks a real submitted tx and is re-derived/confirmed, not cleared).
+pub fn reset_transient_guards() {
+    let mut rt = runtime();
+    rt.reconcile_running = false;
+    rt.verifications_in_flight = 0;
+    set_runtime(rt);
 }
 
 /// Claim the single in-flight slot for `id` (synchronous; no await within). The
