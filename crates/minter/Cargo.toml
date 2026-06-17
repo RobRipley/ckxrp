@@ -1,0 +1,28 @@
+# ckXRP minter canister.
+#
+# The IC-coupled half of ckXRP: threshold Ed25519 (management canister), rippled
+# JSON-RPC over HTTPS outcalls, the ICRC-1/2 ledger client, and the deposit /
+# withdraw state machines. Builds on the pure `xrpl-core` crate.
+[package]
+name = "ckxrp-minter"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "ckXRP minter — 1:1 chain-key wrapped XRP on the Internet Computer"
+
+[lib]
+# cdylib for the canister wasm; lib so `cargo test` (and other crates) can use it.
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+xrpl-core = { path = "../xrpl-core" }
+candid.workspace = true
+ic-cdk.workspace = true
+ic-cdk-timers.workspace = true
+ic-stable-structures.workspace = true
+icrc-ledger-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true

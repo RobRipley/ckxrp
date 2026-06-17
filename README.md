@@ -19,7 +19,19 @@ the threat model, and the build phases.
 
 ## Status
 
-Greenfield. The XRPL signing/codec/RPC primitives are being ported from a
-tested, golden-vector-locked implementation; the minter state machine and the
-ledger wiring are the new work. **Not for real funds until independently
-audited** (see the security posture in the spec).
+Phases P0–P5 implemented and unit/e2e-tested (125 tests; XRPL primitives locked
+byte-for-byte against `xrpl.js`); developed adversarially (a design review and two
+code reviews, all findings dispositioned). **Pre-audit, NOT for real funds.**
+
+- **Design + decisions:** [docs/superpowers/specs/2026-06-16-ckxrp-minter-design.md](docs/superpowers/specs/2026-06-16-ckxrp-minter-design.md)
+- **Threat model:** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
+- **Audit prep / build & verify:** [docs/AUDIT_PREP.md](docs/AUDIT_PREP.md)
+
+What's implemented: the golden-vector-locked XRPL primitives (`crates/xrpl-core`);
+the minter (`crates/minter`) — threshold-Ed25519 custody, rippled HTTPS-outcall
+client with `delivered_amount` (partial-payment) handling, the deposit
+notify-then-verify→mint FSM (exactly-once + idempotent), the burn→withdraw FSM
+(durable Sequence, single-in-flight, confirm/refund), the supply invariant +
+reconciliation + auto-halt, governance quarantine recovery, and the ICRC ledger
+config. Before real funds: independent audit, then prove on XRPL **altnet**
+(testnet). See the security posture in the spec.

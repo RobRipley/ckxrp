@@ -31,6 +31,15 @@ per-user reserve, deposits routed by tag. Alternative: per-principal
 threshold-derived addresses (simpler crediting, costlier). Pick the tag model
 unless there's a reason not to; record the choice here.
 
+> **Decision (recorded):** single custody account + per-user destination tags.
+> With threshold Ed25519 the key security is identical regardless of account
+> count; multiple accounts only spread blast-radius/operational risk at the cost
+> of N `Sequence` counters. The custody account is abstracted behind a
+> `custody(index)` derivation path so a rotating pool is a localized later change.
+> The account is pre-funded from operator capital at genesis (its base reserve is
+> `operator_capital`, excluded from user backing). See
+> [the minter design](superpowers/specs/2026-06-16-ckxrp-minter-design.md).
+
 ## Deposit flow (notify-then-verify)
 
 1. User is shown the custody address + their destination tag.
@@ -65,6 +74,14 @@ Mirror the supply-reconcile + invariant pattern from the reference rail.
   must always leave `reserve_base + fee` behind.
 - **Destination tag accounting.** With the single-account model, a missing or
   wrong tag means an uncreditable deposit — define the unmatched-deposit policy.
+
+  > **Policy (recorded):** quarantine + governance recovery. An unmatched deposit
+  > (no tag, `Some(0)`, or an unknown tag) is recorded as `Quarantined` and NEVER
+  > auto-moved. Refund-to-source is the default recovery; `attribute-and-mint`
+  > requires proof of control of the source XRPL account + governance approval and
+  > is capped at the verified `delivered_amount`. `asfRequireDest` is set on the
+  > custody account so the ledger rejects untagged deposits up front. Quarantined
+  > drops are a first-class term in the supply invariant.
 - **Sequence serialization.** XRPL uses a per-account `Sequence` (like a nonce).
   Two concurrent sends collide. Serialize per account (guard/mutex).
 - **Single-cluster trust.** Phase 1 reads from one `rippled` cluster — a weaker
