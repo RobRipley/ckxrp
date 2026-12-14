@@ -1,0 +1,63 @@
+XRP-15 Source HEAD 1ecc5d96375160e651de05157142488477aaba82
+XRP-15 route profile tatum
+rustc 1.92.0 (ded5c06cf 2025-12-08)
+input 7e042f1f49838af1de240480f491a47bb42b2936847c4ac18608c294de0b03e8 Cargo.lock
+input ce1728924ca3a8629244de7572646d06a13c6dbeca72103d2392cb794e17361a Cargo.toml
+input 4f92ebaa9af9e06b0e937c4554b5d7e4d5a3c4d875337f311a76e9aa6aa94c58 crates/minter/Cargo.toml
+input 0e7988c910afb43a325beca307873c309b7cd33ef5464a8b5a1ec13070319346 crates/minter/ckxrp_minter.did
+input b7baf4cddca9989f9efd6d5fb48421bc9fe9cfa7e3f9496ce1e838b663ab091e crates/minter/src/clients.rs
+input 447238b44369123a91a108ea05dbcf6e735786daf846e8201add5430cc030923 crates/minter/src/deposit.rs
+input ca552e58d4f9aadc8b29e672fd2a7c6d7a7c7fbc4fa71f0c229d0b01498491aa crates/minter/src/e2e.rs
+input 12f8192b98391b6fbe0b5e1cd8252d5e944d8f9c88a2cdfd2e21e333adaf6eb6 crates/minter/src/guard.rs
+input 0dbe767cc399937b495bcd0e002fb3147b0be7b488c2b870523160b33d3003a3 crates/minter/src/lib.rs
+input b5be40eeb7881c157504153b39e9e5e98a664024862a93ecbc26717ed1e6b3bb crates/minter/src/management.rs
+input ef10ad718bbbd2d63da276d351072c44ab3de4ba3d9aaf3349fd3f31b7feb300 crates/minter/src/recovery.rs
+input 642abb2e2a8212f317b6d15522d221a8382086b401b8ced8950654ae7733178c crates/minter/src/reserve_verification.rs
+input 41bdf5475c1e79d0b9862f03ed618f327734357093908b62f8191f7f0dc7c3c7 crates/minter/src/state/events.rs
+input 2caaad66c0c504ed3d683a49989092cd35cec2ca104cb0533fc772c34782b1df crates/minter/src/state/invariant.rs
+input 56a9d574769ef4a1af45af3b33bce52f088a269dadbca61e5bd04f4d38c8ece8 crates/minter/src/state/mod.rs
+input 27e343993859fabbfd029ede3e6c36aa255bf0b7ff9e380cd99850587c28ea72 crates/minter/src/state/registry.rs
+input 666eb5f31656e70867594ab31a4bb0e65bf84169954d5682bbf51b70a64a17d3 crates/minter/src/types.rs
+input fe6cacea3f30e34ab41d9667638818e6b9c9e2a9fb869fab5c3d15fc49ade489 crates/minter/src/verification_experiments.rs
+input 348dbcad2976725b38734f876ab15c3dc5490daec3ab24f632a784612644b2d7 crates/minter/src/withdraw.rs
+input c7f0b07da3e510e8ed63afd536e9ca64a1ffe08d8dcdcaf3c9f0ffa38e895301 crates/minter/src/xrpl/config.rs
+input b21ae51f2e3d8cefe61eca1338eea5315cbbba50b42630dbd57805e8541c4d97 crates/minter/src/xrpl/mod.rs
+input 2ee94806148e29031c2efd15b3e3cce906acfb803ce6c6eebf8be7aa30f062f0 crates/minter/src/xrpl/rpc/independent_deposit.rs
+input 65690eb8ec780997897a7e7c002cd24c36e247cc6f6312784f6d2db038eff0de crates/minter/src/xrpl/rpc.rs
+input e240f67efeb0dc82a018359243053ca5f217f52ba50eeeb1328178a06181041c crates/minter/src/xrpl/ted25519.rs
+input fac6144b89db3117cdeaee232c7e541c78f64ac2696e42becbc6120dac79954e crates/xrpl-core/Cargo.toml
+input 57d07cb2545ef170243542ce74d11493329f45fabee364b57ceaa6835ad34ec9 crates/xrpl-core/src/address.rs
+input 5145df371b55799acd296c9d8bb3954c0d364447e10f239a6fc1223bb75155cc crates/xrpl-core/src/codec.rs
+input f985205eb1dee1982369ca12c40931749c1eaee5b85687d7070ec6db0cb4dc8a crates/xrpl-core/src/lib.rs
+input 3e6712dbdb220bb4d90d6080128131f9601b7e4bb628dad8473eaffce474b408 crates/xrpl-core/src/sign.rs
+input b7ccab83b1b3f635f3360e3a0162840f6dd07e214c966556c53938f9b8b07a07 crates/xrpl-core/src/testdata/xrp_kat.json
+input 78ef1cbd3701b6d65d8280648b74f233f2c2b4bac16a7d24c2fd1cc4768ec275 tools/pocketic/Cargo.lock
+input 7bd3ab5968e5fceb537e6e68547e67ffe785743108d397e65cdeb770ed9298eb tools/pocketic/Cargo.toml
+input a60c533977706c79ef52b8ede0dde4c187d62e9c06c8d34fc8f08db591319c85 tools/testnet/outcalls/deposit_diagnostics.rs
+input fffe2c42a5c4a37350b676fec63e22948c3ed8e7e03097e8e5c40fe567e206f3 tools/testnet/outcalls/driver.rs
+input 1a206c2914f3cffafa4c21591f1495b0af73ffcaecf2182da0d80fd00951eade tools/testnet/outcalls/live_deposit.rs
+input 60544fdbc2719ba0033973d2e605db0e8035810c848813eb465e378b504ea6d3 tools/testnet/outcalls/live_reserve.rs
+outcall route crates/minter/src/xrpl/rpc/independent_deposit.rs FIRST_URL https://s.altnet.rippletest.net:51234/
+outcall route crates/minter/src/xrpl/rpc/independent_deposit.rs SECOND_URL https://ripple-testnet.gateway.tatum.io
+outcall route crates/minter/src/reserve_verification.rs PRIMARY_URL https://s.altnet.rippletest.net:51234/
+outcall route crates/minter/src/reserve_verification.rs SECONDARY_URL https://testnet.honeycluster.io/
+staged two guarded no-argument entry points with test_key_1
+8e66d4d2d36cea5a9daa78f5c4f66e04f51af98984592316017093e8c421daf0  $TMPDIR/ckxrp-live-testnet.ZFDKkT/wasm-target/wasm32-unknown-unknown/release/ckxrp_minter.wasm
+f4582af3f64829ea137fa2e9d8a2af81d6e366ca8ae8ee825c608ac0de8fc6ef  $REPO/target/pocketic-artifacts/ic-icrc1-ledger.wasm.gz
+e4daad1f7cb6617505f21829bf02737bfe43707a3dc1c06282f37c863433ff3d  $REPO/target/pocketic-artifacts/pocket-ic
+
+running 1 test
+Dec 14 01:32:24.419 WARN s:/n:/ic_query_stats/payload_builder Current stats are uninitialized. This warning should go away after some minutes if the replica is processing query calls.
+XRP-15 minter=lxzze-o7777-77777-aaaaa-cai ledger=lqy7q-dh777-77777-aaaaq-cai key_name=test_key_1 outsider_rejected=both
+XRP-15 live_window_started_utc_unix=1797211945
+2026-12-14 01:32:26.906517 UTC: [Canister lxzze-o7777-77777-aaaaa-cai] XRP-15 deposit_origin {"body_bytes":1605,"delivered":{"Native":9897},"http_status":"200","json_object":true,"ledger_index":466193,"matches_requested_hash":true,"max_response_bytes":65536,"normalized":true,"origin":"https://s.altnet.rippletest.net:51234/","rpc_error":null,"tx_shape":"flat","used_by_verifier":true,"validated":true}
+2026-12-14 01:32:27.583233 UTC: [Canister lxzze-o7777-77777-aaaaa-cai] XRP-15 deposit_origin {"body_bytes":1605,"delivered":{"Native":9897},"http_status":"200","json_object":true,"ledger_index":466193,"matches_requested_hash":true,"max_response_bytes":65536,"normalized":true,"origin":"https://ripple-testnet.gateway.tatum.io","rpc_error":null,"tx_shape":"flat","used_by_verifier":true,"validated":true}
+2026-12-14 01:32:27.583233 UTC: [Canister lxzze-o7777-77777-aaaaa-cai] XRP-15 deposit_agreement {"mismatched_normalized_fields":[],"reads_used_by_verifier":["https://s.altnet.rippletest.net:51234/","https://ripple-testnet.gateway.tatum.io"],"verdict":"validated"}
+XRP-15 ingress_completed_utc_unix=1797211947 method=live_deposit
+XRP-15 ingress_completed_utc_unix=1797211947 method=live_reserve
+XRP-15 live_deposit Ok("validated tx_hash=306A6A8623516A9099F82FA83BBC7C82E85EEE121E98D61D751DE06086002F02 ledger_index=466193 delivered_drops=9897 source=rs374qpmaRqvJbfo7Hxgo2c2ZHUNRAc9RE destination=r3cy4DA5AA5wXcM9hWfQHDJDfPZUaYmUw9 destination_tag=none engine_result=tesSUCCESS transaction_type=Payment")
+XRP-15 live_reserve Ok("account=rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh validated=true ledger_index=470594 balance_drops=184927982")
+XRP-15 local state unchanged: minter events=0 tags=0 supply=0 ledger_log_length=0 minting_and_governance_balances=0 before_withdrawal_timer=true
+XRP-15 live_window_ended_utc_unix=1797211947 observed_pending_requests=0
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.39s

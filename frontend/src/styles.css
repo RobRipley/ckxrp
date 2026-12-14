@@ -173,20 +173,89 @@ input {
   letter-spacing: 0.04em;
   margin-left: 4px;
 }
-.backing {
-  margin-top: 10px;
-  padding-top: 12px;
-  border-top: 1px solid var(--edge-soft);
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-dim);
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
+.public-reserve {
+  width: min(100% - 40px, 560px);
+  margin: 24px auto 48px;
 }
-.backing b {
-  color: var(--ink);
+.reserve {
+  margin-bottom: 22px;
+  border: 1px solid var(--edge-strong);
+  border-radius: var(--r-lg);
+  background: var(--ledger-ink-raised);
+}
+.reserve summary {
+  padding: 13px 17px;
+  cursor: pointer;
+  color: var(--ink-bright);
+  font-weight: 600;
+}
+.reserve summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: var(--r-lg);
+}
+.reserve summary > span:first-child {
+  margin-left: 6px;
+}
+.reserve-unknown {
+  float: right;
+  font-family: var(--mono);
+  font-size: 12px;
   font-weight: 500;
+  color: var(--in-flight);
+}
+.reserve-content {
+  padding: 4px 17px 16px;
+}
+.reserve-intro {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.reserve-observation {
+  margin: 12px 0 8px;
+  color: var(--ink-bright);
+  font-size: 13px;
+}
+.reserve-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+  margin: 0;
+}
+.reserve-grid > div {
+  border-top: 1px solid var(--edge);
+  padding: 10px 0;
+}
+.reserve-grid dt {
+  font-size: 12px;
+}
+.reserve-grid dd {
+  margin: 2px 0 0;
+  color: var(--ink-bright);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.reserve small {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink);
+  font-size: 11px;
+}
+.reserve-halted {
+  color: #ff867c;
+  font-weight: 600;
+}
+.reserve-actions {
+  margin-bottom: 12px;
+}
+.reserve-actions button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+@media (max-width: 440px) {
+  .reserve-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* ── direction toggle ───────────────────────────────────────────────────── */
@@ -358,6 +427,18 @@ input {
   margin-left: auto;
   color: var(--ink-faint);
   font-size: 11px;
+}
+
+@media (max-width: 500px) {
+  .rail {
+    padding-inline: 16px;
+  }
+  .node {
+    width: 22vw;
+  }
+  .seg {
+    margin-inline: 4px;
+  }
 }
 
 /* ── action panel ───────────────────────────────────────────────────────── */

@@ -1,0 +1,170 @@
+{
+  "network": "XRPL Testnet",
+  "network_id": 1,
+  "transaction_hash": "306A6A8623516A9099F82FA83BBC7C82E85EEE121E98D61D751DE06086002F02",
+  "ledger_index": 466193,
+  "ledger_hash": "1A49F980933528D6F960B7DE059C4046DCC95F06C2CB4ABF1E53ED9B29A3CE21",
+  "sources": [
+    {
+      "operator": "Ripple",
+      "endpoint": "https://s.altnet.rippletest.net:51234/",
+      "tx": {
+        "requested_at_utc": "2026-12-13T21:44:51Z",
+        "http_status": 200,
+        "request": {
+          "method": "tx",
+          "params": [
+            {
+              "api_version": 1,
+              "transaction": "306A6A8623516A9099F82FA83BBC7C82E85EEE121E98D61D751DE06086002F02",
+              "binary": false
+            }
+          ]
+        },
+        "raw_body_sha256": "53272f298634447d930c2fddc344c83ae7d17959ed6b5a35925bcc86fe2a3322",
+        "response": {
+          "result": {
+            "hash": "306A6A8623516A9099F82FA83BBC7C82E85EEE121E98D61D751DE06086002F02",
+            "ledger_index": 466193,
+            "validated": true,
+            "status": "success",
+            "Account": "rs374qpmaRqvJbfo7Hxgo2c2ZHUNRAc9RE",
+            "Amount": "9897",
+            "DeliverMax": "9897",
+            "Destination": "r3cy4DA5AA5wXcM9hWfQHDJDfPZUaYmUw9",
+            "Flags": 0,
+            "TransactionType": "Payment",
+            "meta": {
+              "TransactionResult": "tesSUCCESS",
+              "delivered_amount": "9897"
+            }
+          }
+        }
+      },
+      "ledger": {
+        "requested_at_utc": "2026-12-13T21:45:12Z",
+        "http_status": 200,
+        "request": {
+          "method": "ledger",
+          "params": [
+            {
+              "api_version": 2,
+              "ledger_index": 466193,
+              "transactions": true,
+              "expand": false
+            }
+          ]
+        },
+        "raw_body_sha256": "9bcfcda80d8338369dc5a913a6fef6b07f40c7b52aca80168a6810d58dfdffa5",
+        "response_excerpt": {
+          "ledger_index": 466193,
+          "ledger_hash": "1A49F980933528D6F960B7DE059C4046DCC95F06C2CB4ABF1E53ED9B29A3CE21",
+          "validated": true,
+          "status": "success",
+          "close_time_iso": "2026-12-13T21:44:30Z",
+          "matched_transaction": "306A6A8623516A9099F82FA83BBC7C82E85EEE121E98D61D751DE06086002F02"
+        }
+      },
+      "server_info": {
+        "requested_at_utc": "2026-12-13T21:45:12Z",
+        "http_status": 200,
+        "request": {
+          "method": "server_info",
+          "params": [
+            {
+              "api_version": 2
+            }
+          ]
+        },
+        "raw_body_sha256": "96c461bb4ebf6a19063317084b72e30c163a9b2e73f4c92ebd79b1fd87d6038e",
+        "response_excerpt": {
+          "network_id": 1,
+          "build_version": "3.5.0-rc6",
+          "validated_ledger_index": 466206
+        }
+      }
+    },
+    {
+      "operator": "XRPL Labs",
+      "endpoint": "https://testnet.xrpl-labs.com/",
+      "tx": {
+        "requested_at_utc": "2026-12-13T21:44:51Z",
+        "http_status": 200,
+        "request": {
+          "method": "tx",
+          "params": [
+            {
+              "api_version": 2,
+              "transaction": "306A6A8623516A9099F82FA83BBC7C82E85EEE121E98D61D751DE06086002F02",
+              "binary": false
+            }
+          ]
+        },
+        "raw_body_sha256": "b5242696b9428be45adc1c11cd4c4e22623bb9ece102965d9407d7d51ed5fd82",
+        "response": {
+          "result": {
+            "hash": "306A6A8623516A9099F82FA83BBC7C82E85EEE121E98D61D751DE06086002F02",
+            "ledger_index": 466193,
+            "ledger_hash": "1A49F980933528D6F960B7DE059C4046DCC95F06C2CB4ABF1E53ED9B29A3CE21",
+            "validated": true,
+            "status": "success",
+            "tx_json": {
+              "Account": "rs374qpmaRqvJbfo7Hxgo2c2ZHUNRAc9RE",
+              "DeliverMax": "9897",
+              "Destination": "r3cy4DA5AA5wXcM9hWfQHDJDfPZUaYmUw9",
+              "Flags": 0,
+              "TransactionType": "Payment",
+              "ledger_index": 466193
+            },
+            "meta": {
+              "TransactionResult": "tesSUCCESS",
+              "delivered_amount": "9897"
+            }
+          }
+        }
+      },
+      "ledger": {
+        "requested_at_utc": "2026-12-13T21:45:12Z",
+        "http_status": 200,
+        "request": {
+          "method": "ledger",
+          "params": [
+            {
+              "api_version": 2,
+              "ledger_index": 466193,
+              "transactions": true,
+              "expand": false
+            }
+          ]
+        },
+        "raw_body_sha256": "9bcfcda80d8338369dc5a913a6fef6b07f40c7b52aca80168a6810d58dfdffa5",
+        "response_excerpt": {
+          "ledger_index": 466193,
+          "ledger_hash": "1A49F980933528D6F960B7DE059C4046DCC95F06C2CB4ABF1E53ED9B29A3CE21",
+          "validated": true,
+          "status": "success",
+          "close_time_iso": "2026-12-13T21:44:30Z",
+          "matched_transaction": "306A6A8623516A9099F82FA83BBC7C82E85EEE121E98D61D751DE06086002F02"
+        }
+      },
+      "server_info": {
+        "requested_at_utc": "2026-12-13T21:45:13Z",
+        "http_status": 200,
+        "request": {
+          "method": "server_info",
+          "params": [
+            {
+              "api_version": 2
+            }
+          ]
+        },
+        "raw_body_sha256": "ba2ab9ef4100508a2fc10d264af7b0b9d3e3c09f7ee1e96246bd46db570c6642",
+        "response_excerpt": {
+          "network_id": 1,
+          "build_version": "3.5.0",
+          "validated_ledger_index": 466207
+        }
+      }
+    }
+  ]
+}

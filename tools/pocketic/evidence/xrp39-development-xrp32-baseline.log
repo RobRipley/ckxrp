@@ -1,0 +1,30 @@
+XRP-39 development only on preserved XRP-32 minter inputs. UTC 2026-12-14T07:15:49Z
+4e11babdde2cece6f37f9f452a976861da9efede1732d230c0cade56976842c2  $REPO/tools/pocketic/evidence/xrp32-2026-12-13-inputs.tar.gz
+e4daad1f7cb6617505f21829bf02737bfe43707a3dc1c06282f37c863433ff3d  $REPO/target/pocketic-artifacts/pocket-ic
+f4582af3f64829ea137fa2e9d8a2af81d6e366ca8ae8ee825c608ac0de8fc6ef  $REPO/target/pocketic-artifacts/ic-icrc1-ledger.wasm.gz
+43e11c80604849e7e7a684aa7ee0ce92d5eb66cc7c886ed19b1ecaf56eea6d80  tools/pocketic/tests/lost_mint_reply.rs
+c834884db14a7e4d1cb2d935e17ade68ac8424fcddfda00551a2202570b94a4c  tools/pocketic/tests/independent/mod.rs
+23b34a2b4fc9e4120ad777213ad4224dbe5e5b96f791f7e36ad27731ce08f988  tools/pocketic/run_reserve_snapshot.sh
+1c4ac3acc97eec5b8da2f43e1eea896799d209053eb0a327e366c2cba1e58928  tools/pocketic/freeze_inputs.py
+92a76b1eb85ce141d0a98acaa1d95305e831f772c2e0103192442a3e0d4dd956  $TMPDIR/ckxrp-xrp39-development.7upLR7/minter-target/wasm32-unknown-unknown/release/ckxrp_minter.wasm
+11c50ca2b4631204af3df95f00c9fc367204214f277892f104248ea1f282a48f  $TMPDIR/ckxrp-xrp39-development.7upLR7/minter-target/wasm32-unknown-unknown/release/examples/lost_mint_reply.wasm
+92a76b1eb85ce141d0a98acaa1d95305e831f772c2e0103192442a3e0d4dd956  $TMPDIR/ckxrp-xrp39-development.7upLR7/minter-target/wasm32-unknown-unknown/release/ckxrp_minter.wasm
+
+running 1 test
+Dec 14 07:18:05.574 WARN s:/n:/ic_query_stats/payload_builder Current stats are uninitialized. This warning should go away after some minutes if the replica is processing query calls.
+Dec 14 07:18:05.942 WARN s:/n:/ic_query_stats/payload_builder Current stats are uninitialized. This warning should go away after some minutes if the replica is processing query calls.
+notify_deposit: mocked XRPL tx at https://deposit-a.invalid/ with HTTP 200
+notify_deposit: mocked XRPL tx at https://deposit-b.invalid/ with HTTP 200
+XRP-39 lost reply: stock ledger block 0 at timestamp 1800000000000000012, balance and supply 8000000, zero minter events
+XRP-39: mocked XRPL account_info at https://reserve-primary.invalid/ with HTTP 503
+2027-01-15 08:05:01.000000021 UTC: [Canister 7tjcv-pp777-77776-qaaaa-cai] Reconciliation skipped: reserve evidence unavailable (primary): HTTP or RPC response did not yield an account
+notify_deposit: mocked XRPL tx at https://deposit-a.invalid/ with HTTP 200
+notify_deposit: mocked XRPL tx at https://deposit-b.invalid/ with HTTP 200
+XRP-39 reclaimed hash pending after providers disagreed by one delivered drop: no new mint attempt or event
+XRP-39: mocked XRPL account_info at https://reserve-primary.invalid/ with HTTP 503
+2027-01-15 08:10:02.000000049 UTC: [Canister 7tjcv-pp777-77776-qaaaa-cai] Reconciliation skipped: reserve evidence unavailable (primary): HTTP or RPC response did not yield an account
+notify_deposit: mocked XRPL tx at https://deposit-a.invalid/ with HTTP 200
+notify_deposit: mocked XRPL tx at https://deposit-b.invalid/ with HTTP 200
+XRP-39 successful retry at replica time 1800000602000000067: reused timestamp 1800000000000000012, real ledger Duplicate of block 0, one credit and one minter mint event; repeat notify was cached
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 4.43s

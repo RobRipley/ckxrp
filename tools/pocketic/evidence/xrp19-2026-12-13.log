@@ -1,0 +1,403 @@
+Ledger revision 93274f1726d9575389004069c4a46a32084051f5
+PocketIC Rust client 9.0.2, pocket-ic-server 9.0.3
+Source HEAD 1ecc5d96375160e651de05157142488477aaba82
+Tracked build input diff SHA256 5d3aba49b196474be9440b9229ff8be5b13f96001c8e82fb0b510bd6dd03be17
+Frozen source manifest SHA256 a37d65db7b9db525b77ea5e5de0affa120583f1eb4c4f45e000444305fbb293d
+input 7e042f1f49838af1de240480f491a47bb42b2936847c4ac18608c294de0b03e8 Cargo.lock
+input ce1728924ca3a8629244de7572646d06a13c6dbeca72103d2392cb794e17361a Cargo.toml
+input 4f92ebaa9af9e06b0e937c4554b5d7e4d5a3c4d875337f311a76e9aa6aa94c58 crates/minter/Cargo.toml
+input 0e7988c910afb43a325beca307873c309b7cd33ef5464a8b5a1ec13070319346 crates/minter/ckxrp_minter.did
+input 0b2fe69b8a71b40a71d9424410ea90e6e956527bbcb26ec5fd09934c13f22329 crates/minter/src/clients.rs
+input b15fbfef0aef1bd78acb2a961a29cc172c0036b1dc1b97db28f3856df29b912a crates/minter/src/deposit.rs
+input ca552e58d4f9aadc8b29e672fd2a7c6d7a7c7fbc4fa71f0c229d0b01498491aa crates/minter/src/e2e.rs
+input 2d525b851e1a6b1f59514735638a781d4fb0e21d12ab7e96c2b0f90d25c22e4e crates/minter/src/guard.rs
+input e474476bf4095b5c62b80dd391efa07d3465edc3cd04de0d00ff0c41a6299e53 crates/minter/src/lib.rs
+input e6c72fae7284374ec8e0d26ea2c79b19368915564413a2bc1e94a71293d29259 crates/minter/src/management.rs
+input ef10ad718bbbd2d63da276d351072c44ab3de4ba3d9aaf3349fd3f31b7feb300 crates/minter/src/recovery.rs
+input 0caa39a81757267583170b188a74ca019d02a54e199dc20c75eb4b5fe4e3cbc4 crates/minter/src/reserve_verification.rs
+input 41bdf5475c1e79d0b9862f03ed618f327734357093908b62f8191f7f0dc7c3c7 crates/minter/src/state/events.rs
+input 529aa1b9fa06a5e9cac335d66f998fe36b12c45d89146a888cd17cfed746fada crates/minter/src/state/invariant.rs
+input 56a9d574769ef4a1af45af3b33bce52f088a269dadbca61e5bd04f4d38c8ece8 crates/minter/src/state/mod.rs
+input 27e343993859fabbfd029ede3e6c36aa255bf0b7ff9e380cd99850587c28ea72 crates/minter/src/state/registry.rs
+input 666eb5f31656e70867594ab31a4bb0e65bf84169954d5682bbf51b70a64a17d3 crates/minter/src/types.rs
+input fe6cacea3f30e34ab41d9667638818e6b9c9e2a9fb869fab5c3d15fc49ade489 crates/minter/src/verification_experiments.rs
+input 348dbcad2976725b38734f876ab15c3dc5490daec3ab24f632a784612644b2d7 crates/minter/src/withdraw.rs
+input c7f0b07da3e510e8ed63afd536e9ca64a1ffe08d8dcdcaf3c9f0ffa38e895301 crates/minter/src/xrpl/config.rs
+input b21ae51f2e3d8cefe61eca1338eea5315cbbba50b42630dbd57805e8541c4d97 crates/minter/src/xrpl/mod.rs
+input 2ee94806148e29031c2efd15b3e3cce906acfb803ce6c6eebf8be7aa30f062f0 crates/minter/src/xrpl/rpc/independent_deposit.rs
+input 65690eb8ec780997897a7e7c002cd24c36e247cc6f6312784f6d2db038eff0de crates/minter/src/xrpl/rpc.rs
+input e240f67efeb0dc82a018359243053ca5f217f52ba50eeeb1328178a06181041c crates/minter/src/xrpl/ted25519.rs
+input fac6144b89db3117cdeaee232c7e541c78f64ac2696e42becbc6120dac79954e crates/xrpl-core/Cargo.toml
+input 57d07cb2545ef170243542ce74d11493329f45fabee364b57ceaa6835ad34ec9 crates/xrpl-core/src/address.rs
+input 5145df371b55799acd296c9d8bb3954c0d364447e10f239a6fc1223bb75155cc crates/xrpl-core/src/codec.rs
+input f985205eb1dee1982369ca12c40931749c1eaee5b85687d7070ec6db0cb4dc8a crates/xrpl-core/src/lib.rs
+input 3e6712dbdb220bb4d90d6080128131f9601b7e4bb628dad8473eaffce474b408 crates/xrpl-core/src/sign.rs
+input b7ccab83b1b3f635f3360e3a0162840f6dd07e214c966556c53938f9b8b07a07 crates/xrpl-core/src/testdata/xrp_kat.json
+input 5b4a5e714a68db2551114aa90076459e46287ededba0661d45fb33d064cb4d49 ledger/.ic-commit
+input 6ce029d5dc6a430bd9cdc8adcabfb32f7e497dcafaa360974d3d1770b225df52 ledger/ledger.did
+input 78ef1cbd3701b6d65d8280648b74f233f2c2b4bac16a7d24c2fd1cc4768ec275 tools/pocketic/Cargo.lock
+input 7bd3ab5968e5fceb537e6e68547e67ffe785743108d397e65cdeb770ed9298eb tools/pocketic/Cargo.toml
+input defce072b58eee3f44a6cb1502d57509377079b83c7dfd5aa1d681bb8897b7c6 tools/pocketic/freeze_inputs.py
+input 1b5e9c7f9742eb623a4891d51aadbee0eadff86066e256c1bd1a945f30010378 tools/pocketic/tests/accounting/mod.rs
+input 8cea1b6e55c71a2543275cbda2950f77672b3c0dd1a561305c35d5c4fe056505 tools/pocketic/tests/common/mod.rs
+input 95d7075b9debea9a6d4fa61ab4961ef7fce8374e9e902909453e13a52c571def tools/pocketic/tests/e2e.rs
+input ad4afacf22138d549f87a8cf5d479f5393d11958270eceeb3aeaeabd4e9520db tools/pocketic/tests/independent/caller_limit.rs
+input e0355fc66ac32d4839902b6b7ccdbcd305effc491c264c855e9708bbd5125696 tools/pocketic/tests/independent/mod.rs
+input 9ac5f3a48a0a91b4cb1711228c5daa9f0864a02a7edc08887f7e69a30fdd1a02 tools/pocketic/tests/independent/reserve_replay.rs
+input 60d0bc763aea4022c9abdae4cdde62f95d97b5dc60595efe09d64c9e3fb81233 tools/run-pocketic-e2e.sh
+input 195535571f5758f703bac6f6580619dfc932affef4e1f880e0bf0db0a7209f0a tools/testnet/deposit/capture.json
+input 0e56ed7ad05419fcd2b8d22b76132f8b81233d717b7595ca8a67d7d9308aec45 tools/testnet/reserve/capture-466184.json
+Frozen source archive SHA256 6217a4eaf0acf0ef6fb8541de74b795aeedfaf46ceef51029cb76ea7d6fda1f0 $REPO/tools/pocketic/evidence/xrp19-2026-12-13-inputs.tar.gz
+e4daad1f7cb6617505f21829bf02737bfe43707a3dc1c06282f37c863433ff3d  $TMPDIR/ckxrp-pocketic-xrp19.oEwEli/pocket-ic
+f4582af3f64829ea137fa2e9d8a2af81d6e366ca8ae8ee825c608ac0de8fc6ef  $TMPDIR/ckxrp-pocketic-xrp19.oEwEli/ledger.wasm.gz
+rustc 1.92.0 (ded5c06cf 2025-12-08)
+Minter build features independent-verification
+   Compiling proc-macro2 v1.0.106
+   Compiling quote v1.0.45
+   Compiling unicode-ident v1.0.24
+   Compiling version_check v0.9.5
+   Compiling syn v2.0.118
+   Compiling generic-array v0.14.7
+   Compiling serde_core v1.0.228
+   Compiling serde v1.0.228
+   Compiling autocfg v1.5.1
+   Compiling typenum v1.20.1
+   Compiling crc32fast v1.5.0
+   Compiling thiserror v1.0.69
+   Compiling syn v1.0.109
+   Compiling serde_derive v1.0.228
+   Compiling rustversion v1.0.22
+   Compiling thiserror-impl v1.0.69
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling cfg-if v1.0.4
+   Compiling shlex v2.0.1
+   Compiling object v0.37.3
+   Compiling anyhow v1.0.102
+   Compiling find-msvc-tools v0.1.9
+   Compiling cc v1.2.64
+   Compiling either v1.16.0
+   Compiling libc v0.2.186
+   Compiling libm v0.2.16
+   Compiling memchr v2.8.2
+   Compiling binread_derive v2.1.0
+   Compiling sha2 v0.10.9
+   Compiling num-traits v0.2.19
+   Compiling paste v1.0.15
+   Compiling lazy_static v1.5.0
+   Compiling ar_archive_writer v0.5.2
+   Compiling psm v0.1.31
+   Compiling candid_derive v0.10.29
+   Compiling data-encoding v2.11.0
+   Compiling ic_principal v0.1.3
+   Compiling num-integer v0.1.46
+   Compiling cpufeatures v0.2.17
+   Compiling stacker v0.1.24
+   Compiling unicode-width v0.2.2
+   Compiling typed-arena v2.0.2
+   Compiling arrayvec v0.5.2
+   Compiling pretty v0.12.5
+   Compiling binread v2.2.0
+   Compiling num-bigint v0.4.6
+   Compiling hex v0.4.3
+   Compiling serde_bytes v0.11.19
+   Compiling futures-sink v0.3.32
+   Compiling byteorder v1.5.0
+   Compiling futures-core v0.3.32
+   Compiling leb128 v0.2.7
+   Compiling candid v0.10.29
+   Compiling futures-channel v0.3.32
+   Compiling futures-macro v0.3.32
+   Compiling ic-cdk-executor v0.1.0
+   Compiling futures-task v0.3.32
+   Compiling futures-io v0.3.32
+   Compiling pin-project-lite v0.2.17
+   Compiling slab v0.4.12
+   Compiling minicbor v0.19.1
+   Compiling futures-util v0.3.32
+   Compiling serde_tokenstream v0.2.3
+   Compiling minicbor-derive v0.13.0
+   Compiling slotmap v1.1.1
+   Compiling heck v0.5.0
+   Compiling zmij v1.0.21
+   Compiling strum_macros v0.26.4
+   Compiling futures-executor v0.3.32
+   Compiling ic-cdk-macros v0.17.2
+   Compiling powerfmt v0.2.0
+   Compiling ic-cdk-timers v0.11.1
+   Compiling time-core v0.1.9
+   Compiling deranged v0.5.8
+   Compiling ic0 v0.23.0
+   Compiling serde_json v1.0.150
+   Compiling num-conv v0.2.2
+   Compiling ic-cdk v0.17.2
+   Compiling time v0.3.49
+   Compiling strum v0.26.3
+   Compiling futures v0.3.32
+   Compiling icrc-cbor v0.1.0
+   Compiling ic-stable-structures v0.6.9
+   Compiling bs58 v0.5.1
+   Compiling ripemd v0.1.3
+   Compiling base32 v0.4.0
+   Compiling itoa v1.0.18
+   Compiling icrc-ledger-types v0.1.13
+   Compiling xrpl-core v0.1.0 ($TMPDIR/ckxrp-pocketic-xrp19.oEwEli/source/crates/xrpl-core)
+   Compiling ckxrp-minter v0.1.0 ($TMPDIR/ckxrp-pocketic-xrp19.oEwEli/source/crates/minter)
+warning: function `reserve_snapshot` is never used
+   --> crates/minter/src/management.rs:106:15
+    |
+106 | pub(crate) fn reserve_snapshot(now: u64, reconcile_interval_secs: u64) -> ReserveSnapshot {
+    |               ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `record_custody_unavailable` is never used
+   --> crates/minter/src/management.rs:147:15
+    |
+147 | pub(crate) fn record_custody_unavailable() {
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `ckxrp-minter` (lib) generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 47.08s
+8407408486a3482cf6da9119d013ff47adfcb5f41e9666ff9dd4a62d0fab6741  $TMPDIR/ckxrp-pocketic-xrp19.oEwEli/minter-target/wasm32-unknown-unknown/release/ckxrp_minter.wasm
+f4582af3f64829ea137fa2e9d8a2af81d6e366ca8ae8ee825c608ac0de8fc6ef  $TMPDIR/ckxrp-pocketic-xrp19.oEwEli/ledger.wasm.gz
+e4daad1f7cb6617505f21829bf02737bfe43707a3dc1c06282f37c863433ff3d  $TMPDIR/ckxrp-pocketic-xrp19.oEwEli/pocket-ic
+6ce029d5dc6a430bd9cdc8adcabfb32f7e497dcafaa360974d3d1770b225df52  ledger/ledger.did
+0e7988c910afb43a325beca307873c309b7cd33ef5464a8b5a1ec13070319346  crates/minter/ckxrp_minter.did
+7e042f1f49838af1de240480f491a47bb42b2936847c4ac18608c294de0b03e8  Cargo.lock
+78ef1cbd3701b6d65d8280648b74f233f2c2b4bac16a7d24c2fd1cc4768ec275  tools/pocketic/Cargo.lock
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libc v0.2.191
+   Compiling syn v3.0.10
+   Compiling cfg-if v1.0.5
+   Compiling syn v2.0.119
+   Compiling serde_core v1.0.229
+   Compiling find-msvc-tools v0.1.15
+   Compiling serde v1.0.229
+   Compiling shlex v2.0.1
+   Compiling cc v1.10.0
+   Compiling serde_derive v1.0.229
+   Compiling synstructure v0.14.0
+   Compiling smallvec v1.16.3
+   Compiling version_check v0.9.5
+   Compiling generic-array v0.14.7
+   Compiling zerofrom-derive v0.1.8
+   Compiling typenum v1.20.1
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling pin-project-lite v0.2.17
+   Compiling stable_deref_trait v1.2.1
+   Compiling once_cell v1.21.4
+   Compiling itoa v1.0.18
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling zerovec-derive v0.11.6
+   Compiling yoke v0.8.3
+   Compiling errno v0.3.14
+   Compiling rustversion v1.0.23
+   Compiling parking_lot_core v0.9.12
+   Compiling bytes v1.12.1
+   Compiling zerovec v0.11.8
+   Compiling digest v0.10.7
+   Compiling displaydoc v0.2.7
+   Compiling scopeguard v1.2.0
+   Compiling object v0.39.1
+   Compiling futures-core v0.3.34
+   Compiling lock_api v0.4.14
+   Compiling cpufeatures v0.2.17
+   Compiling syn v1.0.109
+   Compiling memchr v2.8.3
+   Compiling sha2 v0.10.9
+   Compiling parking_lot v0.12.5
+   Compiling signal-hook-registry v1.4.8
+   Compiling tracing-core v0.1.36
+   Compiling tokio-macros v2.7.2
+   Compiling getrandom v0.2.17
+   Compiling mio v1.2.5
+   Compiling socket2 v0.6.5
+   Compiling futures-sink v0.3.34
+   Compiling autocfg v1.5.1
+   Compiling libm v0.2.16
+   Compiling lazy_static v1.5.1
+   Compiling crc32fast v1.5.3
+   Compiling num-traits v0.2.19
+   Compiling tokio v1.54.1
+   Compiling ar_archive_writer v0.5.3
+   Compiling tinystr v0.8.4
+   Compiling thiserror v1.0.69
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling icu_locale_core v2.3.0
+   Compiling psm v0.1.32
+   Compiling potential_utf v0.1.6
+   Compiling zerotrie v0.2.5
+   Compiling http v1.5.0
+   Compiling ring v0.17.14
+   Compiling tracing-attributes v0.1.31
+   Compiling thiserror-impl v1.0.69
+   Compiling icu_properties_data v2.3.0
+   Compiling zeroize v1.9.1
+   Compiling slab v0.4.12
+   Compiling icu_normalizer_data v2.3.0
+   Compiling utf8_iter v1.0.4
+   Compiling icu_collections v2.3.0
+   Compiling rustls-pki-types v1.16.0
+   Compiling tracing v0.1.44
+   Compiling icu_provider v2.3.1
+   Compiling stacker v0.1.25
+   Compiling percent-encoding v2.3.2
+   Compiling paste v1.0.15
+   Compiling data-encoding v2.11.1
+   Compiling bitflags v2.13.2
+   Compiling zmij v1.0.23
+   Compiling either v1.19.0
+   Compiling anyhow v1.0.104
+   Compiling binread_derive v2.1.0
+   Compiling ic_principal v0.1.5
+   Compiling num-integer v0.1.47
+   Compiling http-body v1.1.0
+   Compiling hex v0.4.3
+   Compiling serde_bytes v0.11.19
+   Compiling typed-arena v2.0.2
+   Compiling httparse v1.10.1
+   Compiling arrayvec v0.5.2
+   Compiling futures-task v0.3.34
+   Compiling untrusted v0.9.0
+   Compiling unicode-width v0.2.2
+   Compiling equivalent v1.0.3
+   Compiling zerocopy v0.8.63
+   Compiling hashbrown v0.17.1
+   Compiling core-foundation-sys v0.8.7
+   Compiling futures-io v0.3.34
+   Compiling serde_json v1.0.154
+   Compiling indexmap v2.14.2
+   Compiling futures-util v0.3.34
+   Compiling pretty v0.12.5
+   Compiling icu_normalizer v2.3.0
+   Compiling icu_properties v2.3.0
+   Compiling num-bigint v0.4.8
+   Compiling binread v2.2.0
+   Compiling tokio-util v0.7.20
+   Compiling candid_derive v0.10.29
+   Compiling byteorder v1.5.0
+   Compiling try-lock v0.2.5
+   Compiling fnv v1.0.7
+   Compiling tower-service v0.3.3
+   Compiling rustls v0.23.46
+   Compiling leb128 v0.2.7
+   Compiling atomic-waker v1.1.2
+   Compiling h2 v0.4.20
+   Compiling candid v0.10.29
+   Compiling want v0.3.2
+   Compiling idna_adapter v1.2.2
+   Compiling rustls-webpki v0.103.17
+   Compiling security-framework-sys v2.17.0
+   Compiling core-foundation v0.10.1
+   Compiling form_urlencoded v1.2.2
+   Compiling futures-channel v0.3.34
+   Compiling time-core v0.1.9
+   Compiling thiserror v2.0.21
+   Compiling subtle v2.6.1
+   Compiling powerfmt v0.2.0
+   Compiling num-conv v0.2.2
+   Compiling deranged v0.5.9
+   Compiling crossbeam-utils v0.8.23
+   Compiling log v0.4.34
+   Compiling regex-syntax v0.8.11
+   Compiling unicase v2.9.0
+   Compiling mime_guess v2.0.5
+   Compiling regex-automata v0.4.18
+   Compiling time v0.3.55
+   Compiling ppv-lite86 v0.2.21
+   Compiling hyper v1.12.0
+   Compiling security-framework v3.7.0
+   Compiling idna v1.1.0
+   Compiling rand_core v0.6.4
+   Compiling sync_wrapper v1.0.2
+   Compiling thiserror-impl v2.0.21
+   Compiling ipnet v2.12.2
+   Compiling minicbor v0.19.1
+   Compiling heck v0.5.0
+   Compiling tower-layer v0.3.3
+   Compiling base64 v0.23.1
+   Compiling getrandom v0.4.3
+   Compiling rustix v1.1.5
+   Compiling hyper-util v0.1.21
+   Compiling tower v0.5.3
+   Compiling strum_macros v0.26.4
+   Compiling rand_chacha v0.3.1
+   Compiling url v2.5.8
+   Compiling rustls-native-certs v0.8.3
+   Compiling tokio-rustls v0.26.6
+   Compiling matchers v0.2.0
+   Compiling tracing-log v0.2.0
+   Compiling webpki-roots v1.0.10
+   Compiling minicbor-derive v0.13.0
+   Compiling sharded-slab v0.1.7
+   Compiling tracing-serde v0.2.0
+   Compiling slog v2.8.2
+   Compiling serde_derive_internals v0.29.1
+   Compiling thread_local v1.1.10
+   Compiling nu-ansi-term v0.50.3
+   Compiling schemars v0.8.22
+   Compiling half v1.8.3
+   Compiling ryu v1.0.23
+   Compiling mime v0.3.17
+   Compiling adler2 v2.0.1
+   Compiling simd-adler32 v0.3.10
+   Compiling miniz_oxide v0.9.1
+   Compiling serde_cbor v0.11.2
+   Compiling serde_urlencoded v0.7.1
+   Compiling tracing-subscriber v0.3.23
+   Compiling schemars_derive v0.8.22
+   Compiling hyper-rustls v0.27.10
+   Compiling crossbeam-channel v0.5.17
+   Compiling tower-http v0.6.11
+   Compiling strum v0.26.3
+   Compiling rand v0.8.8
+   Compiling ic-certification v3.2.0
+   Compiling http-body-util v0.1.5
+   Compiling erased-serde v0.3.31
+   Compiling serde_repr v0.1.20
+   Compiling instant v0.1.13
+   Compiling symlink v0.1.0
+   Compiling base64 v0.22.1
+   Compiling dyn-clone v1.0.20
+   Compiling fastrand v2.5.0
+   Compiling reqwest v0.12.28
+   Compiling tempfile v3.27.0
+   Compiling ic-transport-types v0.40.1
+   Compiling tracing-appender v0.2.5
+   Compiling backoff v0.4.0
+   Compiling icrc-cbor v0.1.0
+   Compiling flate2 v1.1.10
+   Compiling ic-management-canister-types v0.3.2
+   Compiling ic-stable-structures v0.6.9
+   Compiling bs58 v0.5.1
+   Compiling ripemd v0.1.3
+   Compiling base32 v0.4.0
+   Compiling base64 v0.13.1
+   Compiling pocket-ic v9.0.2
+   Compiling icrc-ledger-types v0.1.13
+   Compiling xrpl-core v0.1.0 ($TMPDIR/ckxrp-pocketic-xrp19.oEwEli/source/crates/xrpl-core)
+   Compiling ckxrp-pocketic v0.1.0 ($TMPDIR/ckxrp-pocketic-xrp19.oEwEli/source/tools/pocketic)
+error[E0599]: no method named `clone` found for enum `NotifyResult` in the current scope
+   --> tests/independent/caller_limit.rs:104:23
+    |
+104 |         Ok(first_mint.clone())
+    |                       ^^^^^ method not found in `NotifyResult`
+    |
+   ::: tests/common/mod.rs:84:1
+    |
+ 84 | pub enum NotifyResult {
+    | --------------------- method `clone` not found for this enum
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following trait defines an item `clone`, perhaps you need to implement it:
+            candidate #1: `Clone`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `ckxrp-pocketic` (test "e2e") due to 1 previous error

@@ -377,6 +377,15 @@ pub async fn drive_once(
         }
     }
 
+    // Recover a durable submission before considering another sequence-bearing
+    // transaction. The runtime slot is normally preserved across pending polls and
+    // upgrades, but a missing slot must not let a queued withdrawal overtake it.
+    if state::in_flight_withdrawal().is_none() {
+        if let Some(rec) = state::first_submitted_withdrawal() {
+            state::try_set_in_flight(rec.id);
+        }
+    }
+
     // 2. Sign + submit the oldest Burned withdrawal, if nothing is in flight.
     if !blocked && state::in_flight_withdrawal().is_none() {
         if let Some(rec) = state::first_burned_withdrawal() {
@@ -393,9 +402,8 @@ pub async fn drive_once(
         }
     }
 
-    // 3. Confirm the in-flight withdrawal. Re-derive the slot from a Submitted
-    //    record if a trap/upgrade orphaned it (saga-resume safety net), so a
-    //    submitted-but-unconfirmed withdrawal can never get stranded.
+    // 3. Confirm the in-flight withdrawal. This also covers a submitted-but-
+    //    unconfirmed record recovered above.
     let in_flight = state::in_flight_withdrawal().or_else(|| {
         state::first_submitted_withdrawal().map(|rec| {
             state::try_set_in_flight(rec.id);
@@ -815,6 +823,8 @@ mod driver_tests {
     use super::*;
     use crate::clients::fakes::{FakeLedger, FakeRippled, FakeSigner};
     use crate::xrpl::rpc::XrpAccountInfo;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn block_on<F: std::future::Future>(fut: F) -> F::Output {
         use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
@@ -867,6 +877,147 @@ mod driver_tests {
             WithdrawalState::Submitted { local_tx_hash, .. } => local_tx_hash,
             other => panic!("expected Submitted, got {other:?}"),
         }
+    }
+
+    struct TracedRippled {
+        inner: FakeRippled,
+        trace: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl RippledClient for TracedRippled {
+        async fn deposit_tx(&self, hash: &str) -> Result<crate::xrpl::rpc::XrpTxOutcome, String> {
+            self.inner.deposit_tx(hash).await
+        }
+        async fn tx_status(&self, hash: &str) -> Result<XrpTxStatus, String> {
+            self.trace.borrow_mut().push(format!("lookup:{hash}"));
+            self.inner.tx_status(hash).await
+        }
+        async fn account_info(&self, account: &str) -> Result<XrpAccountInfo, String> {
+            self.inner.account_info(account).await
+        }
+        async fn reserve_base(&self) -> Result<Drops, String> {
+            self.inner.reserve_base().await
+        }
+        async fn submit(&self, blob: &str) -> Result<String, String> {
+            self.trace.borrow_mut().push("submit".to_string());
+            self.inner.submit(blob).await
+        }
+    }
+
+    struct TracedSigner {
+        inner: FakeSigner,
+        trace: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl ThresholdSigner for TracedSigner {
+        async fn custody(&self) -> Result<([u8; 32], String), String> {
+            self.inner.custody().await
+        }
+        async fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, String> {
+            self.trace.borrow_mut().push("sign".to_string());
+            self.inner.sign(message).await
+        }
+    }
+
+    fn queued_submitted_and_burned(
+        c: &Config,
+    ) -> (u64, u64, FakeLedger, FakeSigner, FakeRippled, String) {
+        state::reset_for_test();
+        let id_a = request_withdraw(owner(), None, 1_000_000, DEST.into(), None, 1, c).unwrap();
+        let id_b = request_withdraw(owner(), None, 2_000_000, DEST.into(), None, 2, c).unwrap();
+        let ledger = FakeLedger::default();
+        ledger.set_supply(10_000_000);
+        let signer = FakeSigner::default();
+        let custody = signer.address();
+        let rippled = funded(10, 9_000_000);
+        assert_eq!(
+            block_on(drive_once(&rippled, &ledger, &signer, c, &custody, 1)).unwrap(),
+            DriveAction::Burned(id_a)
+        );
+        assert_eq!(
+            block_on(drive_once(&rippled, &ledger, &signer, c, &custody, 2)).unwrap(),
+            DriveAction::Burned(id_b)
+        );
+        assert_eq!(
+            block_on(drive_once(&rippled, &ledger, &signer, c, &custody, 3)).unwrap(),
+            DriveAction::Submitted(id_a)
+        );
+        rippled.set_tx_status(XrpTxStatus::NotFound);
+        rippled.set_account(acct(10, 1_000_000_000, 9_000_010));
+        (id_a, id_b, ledger, signer, rippled, custody)
+    }
+
+    #[test]
+    fn submitted_withdrawal_is_confirmed_before_signing_queued_withdrawal_when_slot_preserved() {
+        let c = cfg();
+        let (id_a, id_b, _ledger, signer, inner, custody) = queued_submitted_and_burned(&c);
+        let hash_a = submitted_local_hash(id_a);
+        assert_eq!(state::in_flight_withdrawal(), Some(id_a));
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let rippled = TracedRippled {
+            inner,
+            trace: trace.clone(),
+        };
+        let signer = TracedSigner {
+            inner: signer,
+            trace: trace.clone(),
+        };
+
+        assert_eq!(
+            block_on(drive_once(
+                &rippled,
+                &FakeLedger::default(),
+                &signer,
+                &c,
+                &custody,
+                4
+            ))
+            .unwrap(),
+            DriveAction::Pending(id_a)
+        );
+        assert_eq!(&*trace.borrow(), &[format!("lookup:{hash_a}")]);
+        assert_eq!(
+            state::get_withdrawal(id_b).unwrap().state,
+            WithdrawalState::Burned { block: 2 }
+        );
+    }
+
+    #[test]
+    fn missing_slot_must_recover_submitted_withdrawal_before_signing_queued_withdrawal() {
+        let c = cfg();
+        let (id_a, id_b, _ledger, signer, inner, custody) = queued_submitted_and_burned(&c);
+        let hash_a = submitted_local_hash(id_a);
+        state::clear_in_flight(); // Injected state; the pending path preserves the slot.
+        assert_eq!(state::first_submitted_withdrawal().unwrap().id, id_a);
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let rippled = TracedRippled {
+            inner,
+            trace: trace.clone(),
+        };
+        let signer = TracedSigner {
+            inner: signer,
+            trace: trace.clone(),
+        };
+
+        assert_eq!(
+            block_on(drive_once(
+                &rippled,
+                &FakeLedger::default(),
+                &signer,
+                &c,
+                &custody,
+                4
+            ))
+            .unwrap(),
+            DriveAction::Pending(id_a)
+        );
+        assert_eq!(&*trace.borrow(), &[format!("lookup:{hash_a}")]);
+        assert_eq!(state::in_flight_withdrawal(), Some(id_a));
+        assert_eq!(submitted_local_hash(id_a), hash_a);
+        assert_eq!(
+            state::get_withdrawal(id_b).unwrap().state,
+            WithdrawalState::Burned { block: 2 }
+        );
     }
 
     #[test]

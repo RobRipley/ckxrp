@@ -27,6 +27,47 @@ export const idlFactory = ({ IDL }) => {
     'operator_hold' : IDL.Bool,
     'derived_supply' : IDL.Nat,
   });
+  const ReconcileVerdict = IDL.Variant({
+    'Ok' : IDL.Null,
+    'SupplyMismatch' : IDL.Record({ 'derived' : IDL.Nat, 'ledger' : IDL.Nat }),
+    'UnderBacked' : IDL.Record({ 'shortfall' : IDL.Nat }),
+    'UnexplainedSurplus' : IDL.Record({ 'surplus' : IDL.Nat }),
+  });
+  const ReconcileSnapshot = IDL.Record({
+    'ledger_index' : IDL.Nat32,
+    'custody_balance' : IDL.Nat,
+    'pending_mints' : IDL.Nat,
+    'ledger_supply' : IDL.Nat,
+    'operator_capital' : IDL.Nat,
+    'quarantined' : IDL.Nat,
+    'owed_unsent_withdrawals' : IDL.Nat,
+    'derived_supply' : IDL.Nat,
+  });
+  const ReserveObservation = IDL.Record({
+    'verdict' : ReconcileVerdict,
+    'observed_at_nanos' : IDL.Nat64,
+    'tolerance_drops' : IDL.Nat,
+    'inputs' : ReconcileSnapshot,
+    'ledger_first_observed_at_nanos' : IDL.Nat64,
+  });
+  const ReserveSourceMode = IDL.Variant({
+    'PairedSources' : IDL.Null,
+    'SingleSource' : IDL.Null,
+  });
+  const ReserveEvidenceStatus = IDL.Variant({
+    'Disputed' : IDL.Null,
+    'Stale' : IDL.Null,
+    'NoObservation' : IDL.Null,
+    'Unavailable' : IDL.Null,
+    'Observed' : IDL.Null,
+  });
+  const ReserveSnapshot = IDL.Record({
+    'last_completed' : IDL.Opt(ReserveObservation),
+    'last_attempt_at_nanos' : IDL.Opt(IDL.Nat64),
+    'source_mode' : ReserveSourceMode,
+    'halted' : IDL.Bool,
+    'evidence_status' : ReserveEvidenceStatus,
+  });
   const WithdrawalState = IDL.Variant({
     'Burned' : IDL.Record({ 'block' : IDL.Nat64 }),
     'Failed' : IDL.Record({ 'reason' : IDL.Text }),
@@ -99,6 +140,7 @@ export const idlFactory = ({ IDL }) => {
     'force_reconcile' : IDL.Func([], [Result], []),
     'get_deposit_info' : IDL.Func([IDL.Opt(IDL.Vec(IDL.Nat8))], [Result_1], []),
     'get_minter_info' : IDL.Func([], [MinterInfo], ['query']),
+    'get_reserve_snapshot' : IDL.Func([], [ReserveSnapshot], ['query']),
     'get_withdrawal_status' : IDL.Func(
         [IDL.Nat64],
         [IDL.Opt(WithdrawalView)],

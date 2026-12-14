@@ -1,7 +1,9 @@
 import { AuthClient } from "@dfinity/auth-client";
-import { Actor, HttpAgent, type Identity } from "@dfinity/agent";
+import { Actor, AnonymousIdentity, HttpAgent, type Identity, type QueryCallRejectedError } from "@dfinity/agent";
 import { idlFactory as minterIdl } from "declarations/ckxrp_minter/ckxrp_minter.did.js";
 import { idlFactory as ledgerIdl } from "declarations/ckxrp_ledger/ckxrp_ledger.did.js";
+import type { _SERVICE as MinterService } from "declarations/ckxrp_minter/ckxrp_minter.did";
+import type { _SERVICE as LedgerService } from "declarations/ckxrp_ledger/ckxrp_ledger.did";
 import { HOST, II_URL, IS_LOCAL, LEDGER_ID, MINTER_ID } from "./config";
 
 export async function makeAuthClient(): Promise<AuthClient> {
@@ -35,9 +37,30 @@ export type Actors = {
   ledger: any;
 };
 
+function minterFor(agent: HttpAgent) {
+  return Actor.createActor<MinterService>(minterIdl, { agent, canisterId: MINTER_ID });
+}
+
+function ledgerFor(agent: HttpAgent) {
+  return Actor.createActor<LedgerService>(ledgerIdl, { agent, canisterId: LEDGER_ID });
+}
+
 export async function actorsFor(identity: Identity): Promise<Actors> {
   const agent = await agentFor(identity);
-  const minter = Actor.createActor(minterIdl, { agent, canisterId: MINTER_ID });
-  const ledger = Actor.createActor(ledgerIdl, { agent, canisterId: LEDGER_ID });
-  return { minter, ledger };
+  return { minter: minterFor(agent), ledger: ledgerFor(agent) };
+}
+
+export async function readReserveSnapshot() {
+  const agent = await agentFor(new AnonymousIdentity());
+  try {
+    return { kind: "snapshot" as const, snapshot: await minterFor(agent).get_reserve_snapshot() };
+  } catch (error) {
+    // Agent 2.x can discard the rejection subclass prototype while preserving its fields.
+    const rejection = error instanceof Error ? error as Partial<QueryCallRejectedError> : null;
+    if (rejection?.type === "query" && rejection.methodName === "get_reserve_snapshot" &&
+      rejection.result?.error_code === "IC0536") {
+      return { kind: "unsupported" as const };
+    }
+    throw error;
+  }
 }

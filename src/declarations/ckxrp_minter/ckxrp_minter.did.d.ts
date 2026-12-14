@@ -115,8 +115,7 @@ export type NotifyResult = {
   } |
   {
     /**
-     * Not yet in a validated ledger (or a verification is already in flight) —
-     * the caller should retry later.
+     * Verification is incomplete or temporarily limited. Retry later.
      */
     'Pending' : null
   };
@@ -131,6 +130,20 @@ export interface QuarantineView {
   'drops' : bigint,
   'reason' : string,
 }
+export interface ReconcileSnapshot {
+  'ledger_index' : number,
+  'custody_balance' : bigint,
+  'pending_mints' : bigint,
+  'ledger_supply' : bigint,
+  'operator_capital' : bigint,
+  'quarantined' : bigint,
+  'owed_unsent_withdrawals' : bigint,
+  'derived_supply' : bigint,
+}
+export type ReconcileVerdict = { 'Ok' : null } |
+  { 'SupplyMismatch' : { 'derived' : bigint, 'ledger' : bigint } } |
+  { 'UnderBacked' : { 'shortfall' : bigint } } |
+  { 'UnexplainedSurplus' : { 'surplus' : bigint } };
 export type RecoveryAction = {
     /**
      * Attribute the quarantined deposit to an IC account and mint it.
@@ -146,6 +159,30 @@ export type RecoveryAction = {
      */
     'RefundToSource' : null
   };
+export type ReserveEvidenceStatus = { 'Disputed' : null } |
+  { 'Stale' : null } |
+  { 'NoObservation' : null } |
+  { 'Unavailable' : null } |
+  { 'Observed' : null };
+export interface ReserveObservation {
+  'verdict' : ReconcileVerdict,
+  /** IC time when the custody read returned, in Unix nanoseconds. */
+  'observed_at_nanos' : bigint,
+  'tolerance_drops' : bigint,
+  'inputs' : ReconcileSnapshot,
+  'ledger_first_observed_at_nanos' : bigint,
+}
+export interface ReserveSnapshot {
+  /** Historical when the latest attempt failed or the evidence is stale. */
+  'last_completed' : [] | [ReserveObservation],
+  'last_attempt_at_nanos' : [] | [bigint],
+  'source_mode' : ReserveSourceMode,
+  /** Current minter halt flag, separate from the recorded verdict. */
+  'halted' : boolean,
+  'evidence_status' : ReserveEvidenceStatus,
+}
+export type ReserveSourceMode = { 'PairedSources' : null } |
+  { 'SingleSource' : null };
 export type Result = { 'Ok' : string } |
   { 'Err' : string };
 export type Result_1 = { 'Ok' : DepositInfo } |
@@ -266,6 +303,8 @@ export interface _SERVICE {
    * Public minter status (no registry contents — that mapping is private).
    */
   'get_minter_info' : ActorMethod<[], MinterInfo>,
+  /** Latest reconciliation evidence and the current halt flag. Query only. */
+  'get_reserve_snapshot' : ActorMethod<[], ReserveSnapshot>,
   'get_withdrawal_status' : ActorMethod<[bigint], [] | [WithdrawalView]>,
   'halt' : ActorMethod<[string], Result_2>,
   /**

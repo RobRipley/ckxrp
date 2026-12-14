@@ -2,17 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Principal } from "@dfinity/principal";
 import type { Identity } from "@dfinity/agent";
 import { AuthClient } from "@dfinity/auth-client";
+import type { Result_4 as NotifyResponse } from "declarations/ckxrp_minter/ckxrp_minter.did";
 import { actorsFor, login, makeAuthClient, type Actors } from "./ic";
 import { MINTER_ID } from "./config";
 import { dropsToXrp, shortPrincipal, xrpToDrops } from "./format";
 import { Rail, type RailStatus } from "./Rail";
+import { ReservePanel } from "./ReservePanel";
 
 type Dir = "mint" | "withdraw";
 
 type DepositInfo = { custody_address: string; destination_tag: number };
 type MinterInfo = {
   custody_address: [] | [string];
-  derived_supply: bigint;
   fee_drops: bigint;
   min_deposit_drops: bigint;
   halted: boolean;
@@ -35,7 +36,6 @@ const MOCK_PRINCIPAL = "snqlb-vmhdk-wt4bt-p3ebn-2flsj-fkifp-ds444-e2jxi-snshq-yn
 const MOCK_IDENTITY = { getPrincipal: () => ({ toText: () => MOCK_PRINCIPAL }) };
 const MOCK_INFO = {
   custody_address: ["rsPWzGL17NNof4jVifFfw8GwPzTDsQeLDi"],
-  derived_supply: 12_500_000n,
   fee_drops: 10n,
   min_deposit_drops: 1_000_000n,
   halted: false,
@@ -57,6 +57,8 @@ export default function App() {
   const [info, setInfo] = useState<MinterInfo | null>(null);
   const [deposit, setDeposit] = useState<DepositInfo | null>(null);
   const [depositErr, setDepositErr] = useState<string | null>(null);
+  const [depositHash, setDepositHash] = useState("");
+  const [nextDepositCheckAt, setNextDepositCheckAt] = useState(0);
   const [balance, setBalance] = useState<bigint>(0n);
   const [fee, setFee] = useState<bigint>(10n);
 
@@ -161,10 +163,13 @@ export default function App() {
     setPrincipal("");
     setInfo(null);
     setDeposit(null);
+    setDepositHash("");
+    setNextDepositCheckAt(0);
     setBalance(0n);
   }
 
   function switchDir(d: Dir) {
+    if (d === dir) return;
     opRef.current++; // cancel any in-flight polling from the other side
     setDir(d);
     setRail(IDLE[d]);
@@ -172,7 +177,14 @@ export default function App() {
 
   const custody = deposit?.custody_address ?? (info?.custody_address?.[0] || "");
 
-  if (!identity) return <Gate onLogin={doLogin} busy={!auth} />;
+  if (!identity) {
+    return (
+      <>
+        <Gate onLogin={doLogin} busy={!auth} />
+        <div className="public-reserve"><ReservePanel /></div>
+      </>
+    );
+  }
 
   return (
     <div className="console">
@@ -199,7 +211,8 @@ export default function App() {
         </div>
       )}
 
-      <Readout balance={balance} info={info} custody={custody} />
+      <Readout balance={balance} />
+      <ReservePanel preview={PREVIEW} />
 
       <div className="dir">
         <button className={dir === "mint" ? "active" : ""} onClick={() => switchDir("mint")}>
@@ -229,6 +242,10 @@ export default function App() {
           custody={custody}
           tag={deposit?.destination_tag}
           depositErr={depositErr}
+          hash={depositHash}
+          setHash={setDepositHash}
+          nextCheckAt={nextDepositCheckAt}
+          setNextCheckAt={setNextDepositCheckAt}
           opRef={opRef}
           setRail={setRail}
           onMinted={reloadBalance}
@@ -249,17 +266,8 @@ export default function App() {
 }
 
 /* ── balance instrument ──────────────────────────────────────────────────── */
-function Readout({
-  balance,
-  info,
-  custody,
-}: {
-  balance: bigint;
-  info: MinterInfo | null;
-  custody: string;
-}) {
+function Readout({ balance }: { balance: bigint }) {
   const { whole, frac } = dropsToXrp(balance);
-  const supply = info ? dropsToXrp(info.derived_supply) : null;
   return (
     <div className="readout">
       <div className="label">Your ckXRP balance</div>
@@ -268,27 +276,27 @@ function Readout({
         {frac && <span className="frac">.{frac}</span>}
         <span className="unit">ckXRP</span>
       </div>
-      <div className="backing">
-        <span>
-          backed 1:1 by custody{" "}
-          <b>{custody ? custody : "deriving…"}</b>
-        </span>
-        {supply && (
-          <span>
-            total minted <b>{supply.whole}{supply.frac ? `.${supply.frac}` : ""}</b>
-          </span>
-        )}
-      </div>
     </div>
   );
 }
 
 /* ── mint (deposit XRP → mint ckXRP) ─────────────────────────────────────── */
+// guard.rs allows eight new verifications per caller per 60-second window.
+// Start at most four checks in that window and leave room for other caller activity.
+const DEPOSIT_CHECK_INTERVAL_MS = 15_000;
+const DEPOSIT_AUTO_CHECKS = 9;
+const DEPOSIT_HASH = /^[0-9a-f]{64}$/i;
+const SAME_HASH_GUIDANCE = "Recheck the same transaction hash. Do not send XRP again.";
+
 function MintPanel({
   actors,
   custody,
   tag,
   depositErr,
+  hash,
+  setHash,
+  nextCheckAt,
+  setNextCheckAt,
   opRef,
   setRail,
   onMinted,
@@ -297,29 +305,69 @@ function MintPanel({
   custody: string;
   tag?: number;
   depositErr: string | null;
+  hash: string;
+  setHash: (hash: string) => void;
+  nextCheckAt: number;
+  setNextCheckAt: (time: number) => void;
   opRef: React.MutableRefObject<number>;
   setRail: (r: RailState) => void;
   onMinted: () => Promise<void>;
 }) {
-  const [hash, setHash] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [checkState, setCheckState] = useState<"idle" | "checking" | "waiting">("idle");
   const [note, setNote] = useState<{ kind: string; text: string } | null>(null);
+  const [clock, setClock] = useState(Date.now);
+  const pollTimer = useRef<number | undefined>(undefined);
+  const busy = checkState !== "idle";
+  const coolingDown = clock < nextCheckAt;
+  const validHash = DEPOSIT_HASH.test(hash.trim());
+
+  useEffect(() => () => window.clearTimeout(pollTimer.current), []);
+
+  useEffect(() => {
+    const wait = nextCheckAt - Date.now();
+    if (wait <= 0) {
+      setClock(Date.now());
+      return;
+    }
+    const timer = window.setTimeout(() => setClock(Date.now()), wait);
+    return () => window.clearTimeout(timer);
+  }, [nextCheckAt]);
 
   const copy = (s: string) => navigator.clipboard?.writeText(s);
 
+  function pauseChecks(txHash: string, status: string, guidance = SAME_HASH_GUIDANCE) {
+    setRail({ stage: 1, status: "idle", text: status, hash: txHash });
+    setNote({ kind: "info", text: guidance });
+    setCheckState("idle");
+  }
+
   async function notify(currentOp: number, txHash: string, attempt: number) {
-    const res = (await actors.minter.notify_deposit(txHash)) as {
-      Ok?: any;
-      Err?: string;
-    };
-    if (opRef.current !== currentOp) return; // superseded
-    if (res.Err) {
-      setRail({ stage: 1, status: "bad", text: `Rejected: ${res.Err}` });
-      setNote({ kind: "bad", text: res.Err });
-      setBusy(false);
+    if (opRef.current !== currentOp) return;
+    setNextCheckAt(Date.now() + DEPOSIT_CHECK_INTERVAL_MS);
+    setCheckState("checking");
+    setRail({ stage: 1, status: "flight", text: "Checking the deposit transaction…", hash: txHash });
+
+    let response: NotifyResponse;
+    try {
+      response = await actors.minter.notify_deposit(txHash);
+    } catch {
+      if (opRef.current === currentOp) {
+        setNextCheckAt(Date.now() + DEPOSIT_CHECK_INTERVAL_MS);
+        pauseChecks(txHash, "The deposit check did not return a result.");
+      }
       return;
     }
-    const r = res.Ok;
+    if (opRef.current !== currentOp) return;
+    setNextCheckAt(Date.now() + DEPOSIT_CHECK_INTERVAL_MS);
+    if ("Err" in response) {
+      pauseChecks(
+        txHash,
+        "The minter could not complete the deposit check.",
+        `${response.Err.replace(/[.!?]$/, "")}. ${SAME_HASH_GUIDANCE}`,
+      );
+      return;
+    }
+    const r = response.Ok;
     if ("Minted" in r) {
       const { whole, frac } = dropsToXrp(r.Minted.drops);
       setRail({
@@ -329,59 +377,49 @@ function MintPanel({
         hash: txHash,
       });
       setNote({ kind: "ok", text: `Credited ${whole}${frac ? `.${frac}` : ""} ckXRP.` });
-      setBusy(false);
+      setCheckState("idle");
       await onMinted();
     } else if ("Pending" in r) {
+      if (attempt >= DEPOSIT_AUTO_CHECKS) {
+        pauseChecks(txHash, "Deposit still pending. Automatic checks paused.");
+        return;
+      }
       setRail({
         stage: 1,
         status: "flight",
-        text: `Not yet in a validated ledger — checking again (try ${attempt})…`,
+        text: "Deposit pending. Checking the same transaction again in about 15 seconds.",
         hash: txHash,
       });
-      if (attempt < 20) {
-        setTimeout(() => {
-          if (opRef.current === currentOp) notify(currentOp, txHash, attempt + 1);
-        }, 6000);
-      } else {
-        setRail({
-          stage: 1,
-          status: "bad",
-          text: "Still pending after ~2 minutes. Click to check again.",
-          hash: txHash,
-        });
-        setBusy(false);
-      }
+      setNote({ kind: "info", text: "Keep the original transaction hash. Do not send XRP again." });
+      setCheckState("waiting");
+      pollTimer.current = window.setTimeout(
+        () => void notify(currentOp, txHash, attempt + 1),
+        DEPOSIT_CHECK_INTERVAL_MS,
+      );
     } else if ("Quarantined" in r) {
       setRail({ stage: 2, status: "bad", text: `Quarantined: ${r.Quarantined.reason}`, hash: txHash });
       setNote({ kind: "bad", text: `Held for governance: ${r.Quarantined.reason}` });
-      setBusy(false);
+      setCheckState("idle");
     } else if ("Rejected" in r) {
       setRail({ stage: 1, status: "bad", text: `Rejected: ${r.Rejected.reason}`, hash: txHash });
       setNote({ kind: "bad", text: r.Rejected.reason });
-      setBusy(false);
+      setCheckState("idle");
     }
   }
 
-  async function onNotify() {
-    const tx = hash.trim();
-    if (!tx) return;
+  function onNotify() {
+    if (busy || !validHash || Date.now() < nextCheckAt) return;
+    const tx = hash.trim().toUpperCase();
     const op = ++opRef.current;
-    setBusy(true);
+    setHash(tx);
     setNote(null);
-    setRail({ stage: 1, status: "flight", text: "Verifying transaction on the XRP Ledger…", hash: tx });
-    try {
-      await notify(op, tx, 1);
-    } catch (e: any) {
-      if (opRef.current !== op) return;
-      setRail({ stage: 1, status: "bad", text: `Call failed: ${e?.message ?? e}` });
-      setBusy(false);
-    }
+    void notify(op, tx, 1);
   }
 
   return (
     <div className="panel">
       <div className="field">
-        <label>1 — Send XRP to the custody account</label>
+        <label>1 — Custody address for a new deposit</label>
         <div className="addr">
           <code>{custody || "deriving custody address…"}</code>
           <button className="copy" onClick={() => copy(custody)} disabled={!custody}>
@@ -410,27 +448,36 @@ function MintPanel({
       </div>
 
       <p className="hint">
-        Send native XRP from your own wallet to the address above <b>with the destination tag</b>.
-        Without the tag the minter cannot attribute the deposit to you. Then paste the transaction
-        hash below — the minter verifies it against a validated ledger and mints ckXRP 1:1.
+        For a new payment, use the custody address and <b>destination tag</b> above.
+        If you already sent XRP, check the original transaction hash below.
       </p>
 
       <div className="field">
-        <label>3 — Deposit transaction hash</label>
+        <label htmlFor="deposit-hash">3 — Deposit transaction hash</label>
         <input
+          id="deposit-hash"
           className="input"
           placeholder="A1B2C3… (64-hex XRPL tx hash)"
           value={hash}
           onChange={(e) => setHash(e.target.value)}
+          readOnly={busy}
           spellCheck={false}
         />
+        {hash.trim() && !validHash && <p className="hint">Enter the 64-character hexadecimal hash.</p>}
       </div>
 
-      <button className="btn" onClick={onNotify} disabled={busy || !hash.trim()}>
-        {busy ? <><span className="spin" /> &nbsp;Verifying…</> : "Notify deposit → mint"}
+      <button className="btn" onClick={onNotify} disabled={busy || coolingDown || !validHash}>
+        {checkState === "checking" ? "Checking deposit…" :
+          checkState === "waiting" ? "Waiting to recheck…" :
+          note?.kind === "info" ? "Recheck deposit" : "Check deposit"}
       </button>
 
-      {note && <div className={`note ${note.kind}`}>{note.text}</div>}
+      {note && (
+        <div className={`note ${note.kind}`} role="status">
+          {note.text}
+          {!busy && coolingDown && note.kind === "info" && " Recheck available after the 15-second pause."}
+        </div>
+      )}
     </div>
   );
 }
@@ -675,9 +722,8 @@ function Gate({ onLogin, busy }: { onLogin: () => void; busy: boolean }) {
         <span className="ck">ck</span>XRP
       </h1>
       <p>
-        A 1:1 chain-key wrapping of native XRP. Deposit XRP into threshold-controlled custody to
-        mint ckXRP on the Internet Computer; burn ckXRP to withdraw native XRP. No bridge, no
-        intermediary signer.
+        Deposit native XRP into threshold-controlled custody to mint ckXRP on the Internet Computer.
+        Burn ckXRP to withdraw native XRP.
       </p>
       <div className="crossing">
         <span className="x">XRP · XRPL</span> ⟶ [ custody ] ⟶ <span className="c">ckXRP · IC</span>

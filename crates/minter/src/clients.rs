@@ -45,6 +45,41 @@ pub enum LedgerError {
     TimestampOutOfWindow,
 }
 
+/// Custody balance at the ledger used for reconciliation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CustodyBalance {
+    pub drops: Drops,
+    pub ledger_index: u32,
+}
+
+impl From<XrpAccountInfo> for CustodyBalance {
+    fn from(info: XrpAccountInfo) -> Self {
+        Self {
+            drops: info.balance_drops,
+            ledger_index: info.ledger_index,
+        }
+    }
+}
+
+/// Reserve read failures classified for the public snapshot. Detail remains
+/// available to the existing operator path only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReserveReadError {
+    Unavailable(String),
+    Disputed(String),
+    Stale(String),
+}
+
+impl From<ReserveReadError> for String {
+    fn from(error: ReserveReadError) -> Self {
+        match error {
+            ReserveReadError::Unavailable(detail)
+            | ReserveReadError::Disputed(detail)
+            | ReserveReadError::Stale(detail) => detail,
+        }
+    }
+}
+
 /// Reads/writes against a rippled node.
 pub trait RippledClient {
     /// Look up a deposit tx for verification (reads `delivered_amount`).
@@ -53,6 +88,13 @@ pub trait RippledClient {
     async fn tx_status(&self, tx_hash: &str) -> Result<XrpTxStatus, String>;
     /// Sequence / balance / validated-ledger of an account.
     async fn account_info(&self, account: &str) -> Result<XrpAccountInfo, String>;
+    /// Balance evidence used only by reconciliation.
+    async fn reconcile_balance(&self, account: &str) -> Result<CustodyBalance, ReserveReadError> {
+        self.account_info(account)
+            .await
+            .map(CustodyBalance::from)
+            .map_err(ReserveReadError::Unavailable)
+    }
     /// Base reserve (drops) from `server_state`.
     async fn reserve_base(&self) -> Result<Drops, String>;
     /// Submit a signed tx blob; returns the node-reported hash on acceptance.
@@ -128,6 +170,10 @@ impl RippledClient for RealRippled {
     }
     async fn account_info(&self, account: &str) -> Result<XrpAccountInfo, String> {
         crate::xrpl::rpc::fetch_account_info(account).await
+    }
+    #[cfg(feature = "independent-verification")]
+    async fn reconcile_balance(&self, account: &str) -> Result<CustodyBalance, ReserveReadError> {
+        crate::reserve_verification::verified_balance(account).await
     }
     async fn reserve_base(&self) -> Result<Drops, String> {
         crate::xrpl::rpc::fetch_reserve_base().await
@@ -268,6 +314,7 @@ pub mod fakes {
     pub struct FakeRippled {
         pub deposit_tx: RefCell<Result<XrpTxOutcome, String>>,
         pub account: RefCell<Result<XrpAccountInfo, String>>,
+        pub reconcile_error: RefCell<Option<ReserveReadError>>,
         pub reserve: RefCell<Result<Drops, String>>,
         pub submit: RefCell<Result<String, String>>,
         pub tx_status: RefCell<Result<XrpTxStatus, String>>,
@@ -278,6 +325,7 @@ pub mod fakes {
             FakeRippled {
                 deposit_tx: RefCell::new(Err("unset".into())),
                 account: RefCell::new(Err("unset".into())),
+                reconcile_error: RefCell::new(None),
                 reserve: RefCell::new(Ok(1_000_000)),
                 submit: RefCell::new(Err("unset".into())),
                 tx_status: RefCell::new(Err("unset".into())),
@@ -314,6 +362,19 @@ pub mod fakes {
         }
         async fn account_info(&self, _a: &str) -> Result<XrpAccountInfo, String> {
             self.account.borrow().clone()
+        }
+        async fn reconcile_balance(
+            &self,
+            account: &str,
+        ) -> Result<CustodyBalance, ReserveReadError> {
+            let error = self.reconcile_error.borrow().clone();
+            if let Some(error) = error {
+                return Err(error);
+            }
+            self.account_info(account)
+                .await
+                .map(CustodyBalance::from)
+                .map_err(ReserveReadError::Unavailable)
         }
         async fn reserve_base(&self) -> Result<Drops, String> {
             self.reserve.borrow().clone()

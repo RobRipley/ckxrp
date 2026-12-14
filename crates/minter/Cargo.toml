@@ -16,6 +16,9 @@ description = "ckXRP minter — 1:1 chain-key wrapped XRP on the Internet Comput
 # cdylib for the canister wasm; lib so `cargo test` (and other crates) can use it.
 crate-type = ["cdylib", "lib"]
 
+[features]
+independent-verification = []
+
 [dependencies]
 xrpl-core = { path = "../xrpl-core" }
 candid.workspace = true

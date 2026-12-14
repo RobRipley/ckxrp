@@ -18,6 +18,8 @@ pub mod deposit;
 pub mod guard;
 pub mod management;
 pub mod recovery;
+#[cfg(feature = "independent-verification")]
+mod reserve_verification;
 pub mod state;
 pub mod types;
 pub mod withdraw;
@@ -25,6 +27,8 @@ pub mod xrpl;
 
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod verification_experiments;
 
 use candid::{CandidType, Deserialize, Principal};
 use ic_cdk::api::management_canister::http_request::{HttpResponse, TransformArgs};
@@ -65,8 +69,7 @@ pub enum NotifyResult {
     Quarantined { reason: String },
     /// Structurally not a creditable deposit (failed, non-Payment, wrong dest).
     Rejected { reason: String },
-    /// Not yet in a validated ledger (or a verification is already in flight) —
-    /// the caller should retry later.
+    /// Verification is incomplete or temporarily limited. Retry later.
     Pending,
 }
 
@@ -203,6 +206,7 @@ fn start_timers() {
     }
     // Reconcile timer.
     ic_cdk_timers::set_timer_interval(std::time::Duration::from_secs(interval), || {
+        ic_cdk::spawn(management::cycle_alarm::check());
         ic_cdk::spawn(async {
             if let Ok((addr, _)) = resolve_custody().await {
                 let cfg = state::config();
@@ -211,7 +215,15 @@ fn start_timers() {
                     ledger_id: cfg.ledger_id,
                     minter: ic_cdk::id(),
                 };
-                let _ = management::reconcile_once(&rippled, &ledger, &cfg, &addr).await;
+                let result = management::reconcile_once(&rippled, &ledger, &cfg, &addr).await;
+                #[cfg(not(feature = "independent-verification"))]
+                let _ = result;
+                #[cfg(feature = "independent-verification")]
+                if let Err(error) = result {
+                    ic_cdk::println!("Reconciliation skipped: {error}");
+                }
+            } else {
+                management::record_custody_unavailable();
             }
         });
     });
@@ -267,7 +279,7 @@ async fn get_deposit_info(subaccount: Option<[u8; 32]>) -> Result<DepositInfo, S
 /// Notify the minter of a deposit transaction hash to verify and credit.
 #[ic_cdk::update]
 async fn notify_deposit(tx_hash: String) -> Result<NotifyResult, String> {
-    require_not_anonymous()?;
+    let caller = require_not_anonymous()?;
     require_not_halted()?;
     let (custody_address, _pubkey) = resolve_custody().await?;
     let cfg = state::config();
@@ -277,8 +289,16 @@ async fn notify_deposit(tx_hash: String) -> Result<NotifyResult, String> {
         minter: ic_cdk::id(),
     };
     let now = ic_cdk::api::time();
-    let outcome =
-        deposit::process_notify(&rippled, &ledger, &tx_hash, now, &custody_address, &cfg).await?;
+    let outcome = deposit::process_notify_with_admission(
+        &rippled,
+        &ledger,
+        &tx_hash,
+        now,
+        &custody_address,
+        &cfg,
+        || guard::deposit_rate::admit(caller, now),
+    )
+    .await?;
     Ok(outcome.into())
 }
 
@@ -465,7 +485,9 @@ fn list_quarantine(limit: u32) -> Result<Vec<QuarantineView>, String> {
 #[ic_cdk::update]
 async fn force_reconcile() -> Result<String, String> {
     require_governance()?;
-    let (custody_address, _pubkey) = resolve_custody().await?;
+    let (custody_address, _pubkey) = resolve_custody()
+        .await
+        .inspect_err(|_| management::record_custody_unavailable())?;
     let cfg = state::config();
     let rippled = clients::RealRippled;
     let ledger = clients::RealLedger {
@@ -476,6 +498,12 @@ async fn force_reconcile() -> Result<String, String> {
     Ok(format!("{verdict:?}"))
 }
 
+/// Latest reconciliation evidence and the current halt flag. Query only.
+#[ic_cdk::query]
+fn get_reserve_snapshot() -> management::ReserveSnapshot {
+    management::reserve_snapshot(ic_cdk::api::time(), state::config().reconcile_interval_secs)
+}
+
 // ─── Transform shims (activate the rippled HTTPS outcalls) ────────────────────
 // The IC resolves `TransformContext::from_name("xrp_transform_*")` against these
 // query methods. They MUST be exported for the outcalls in `xrpl::rpc` to run.
@@ -483,6 +511,12 @@ async fn force_reconcile() -> Result<String, String> {
 #[ic_cdk::query]
 fn xrp_transform_account(args: TransformArgs) -> HttpResponse {
     xrpl::rpc::transform_account(args)
+}
+
+#[cfg(feature = "independent-verification")]
+#[ic_cdk::query]
+fn xrp_transform_reserve_balance(args: TransformArgs) -> HttpResponse {
+    reserve_verification::transform_balance(args)
 }
 
 #[ic_cdk::query]

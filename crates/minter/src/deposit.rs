@@ -8,7 +8,9 @@
 
 use crate::clients::{LedgerClient, LedgerError, RippledClient};
 use crate::state::events::Event;
-use crate::state::{self, ClaimResult, Config, QuarantineRecord, SeenState};
+use crate::state::{
+    self, ClaimResult, Config, DepositMintIntent, DepositMintPhase, QuarantineRecord, SeenState,
+};
 use crate::types::{Drops, StorableAccount, TxHash};
 use crate::xrpl::rpc::{DeliveredAmount, ValidatedTx, XrpTxOutcome};
 
@@ -196,6 +198,14 @@ fn outcome_from_state(s: SeenState) -> ProcessOutcome {
     }
 }
 
+fn owns_claim(state: &SeenState, since: u64, created_at_time: u64) -> bool {
+    matches!(
+        state,
+        SeenState::Pending { since_nanos, created_at_time: claimed_at }
+            if *since_nanos == since && *claimed_at == created_at_time
+    )
+}
+
 /// Record a quarantined deposit (held, backed) and return its outcome.
 fn quarantine(
     hash: &TxHash,
@@ -236,25 +246,86 @@ pub async fn process_notify(
     custody_address: &str,
     cfg: &Config,
 ) -> Result<ProcessOutcome, String> {
+    process_notify_with_admission(
+        rippled,
+        ledger,
+        tx_hash_raw,
+        now_nanos,
+        custody_address,
+        cfg,
+        || true,
+    )
+    .await
+}
+
+pub(crate) async fn process_notify_with_admission(
+    rippled: &impl RippledClient,
+    ledger: &impl LedgerClient,
+    tx_hash_raw: &str,
+    now_nanos: u64,
+    custody_address: &str,
+    cfg: &Config,
+    admit_verification: impl FnOnce() -> bool,
+) -> Result<ProcessOutcome, String> {
     let hash = TxHash::normalized(tx_hash_raw);
     if !is_plausible_tx_hash(hash.as_str()) {
         return Err("tx hash must be 64 hex characters".to_string());
     }
 
-    // Exactly-once: synchronous claim, no await within.
+    // Serve cached outcomes and ongoing claims without spending caller quota.
+    match state::get_deposit(&hash) {
+        Some(SeenState::Pending { since_nanos, .. }) => {
+            if now_nanos.saturating_sub(since_nanos) < CLAIM_STALE_NANOS {
+                return Ok(ProcessOutcome::Pending);
+            }
+            if state::get_deposit_mint_phase(&hash).is_none() {
+                return Err(
+                    "legacy pending deposit has unresolved mint history; governance review required"
+                        .to_string(),
+                );
+            }
+        }
+        Some(done) => return Ok(outcome_from_state(done)),
+        None => {}
+    }
+
+    // Check global capacity first so a busy system doesn't spend caller quota.
+    if !state::try_begin_verification(MAX_CONCURRENT_VERIFICATIONS) {
+        return Ok(ProcessOutcome::Pending);
+    }
+    let _verify_guard = VerifyGuard;
+    if !admit_verification() {
+        return Ok(ProcessOutcome::Pending);
+    }
+
+    // Claim only after admission. There is no await between the state read
+    // above and this claim, and denied calls leave stale claims untouched.
     let created_at_time = match state::claim_deposit(&hash, now_nanos, CLAIM_STALE_NANOS) {
         ClaimResult::AlreadyDone(s) => return Ok(outcome_from_state(s)),
         ClaimResult::InProgress => return Ok(ProcessOutcome::Pending),
+        ClaimResult::LegacyUnresolved => {
+            return Err(
+                "legacy pending deposit has unresolved mint history; governance review required"
+                    .to_string(),
+            )
+        }
         ClaimResult::Claimed { created_at_time } => created_at_time,
     };
+    let fresh_claim = created_at_time == now_nanos;
+    let mint_phase = state::get_deposit_mint_phase(&hash).ok_or_else(|| {
+        "deposit mint phase missing after claim; governance review required".to_string()
+    })?;
+    let bound_intent = match mint_phase {
+        DepositMintPhase::Verifying => None,
+        DepositMintPhase::Bound(intent) => Some(intent),
+    };
+    let mint_already_bound = bound_intent.is_some();
 
-    // Cycle-drain guard: bound concurrent verify outcalls. If we are at capacity,
-    // release the claim and tell the caller to retry later.
-    if !state::try_begin_verification(MAX_CONCURRENT_VERIFICATIONS) {
-        state::release_deposit(&hash);
-        return Ok(ProcessOutcome::Pending);
-    }
-    let _verify_guard = VerifyGuard; // decrements the in-flight count on any return
+    let release_if_unbound = || {
+        if !mint_already_bound {
+            state::release_deposit(&hash);
+        }
+    };
 
     // Verify (await). On RPC error, leave the claim Pending so a retry reuses
     // created_at_time, and surface the error.
@@ -262,6 +333,14 @@ pub async fn process_notify(
         Ok(o) => o,
         Err(e) => return Err(format!("deposit verification failed: {e}")),
     };
+
+    // A verification can outlive its claim. Check ownership before applying
+    // the decision or releasing a claim, with no await before those writes.
+    match state::get_deposit(&hash) {
+        Some(ref seen) if owns_claim(seen, now_nanos, created_at_time) => {}
+        Some(seen) => return Ok(outcome_from_state(seen)),
+        None => return Ok(ProcessOutcome::Pending),
+    }
 
     let decision = decide_deposit(
         custody_address,
@@ -272,10 +351,13 @@ pub async fn process_notify(
 
     match decision {
         DepositDecision::Pending => {
-            state::release_deposit(&hash); // not validated yet — allow a clean retry
+            release_if_unbound();
             Ok(ProcessOutcome::Pending)
         }
         DepositDecision::Reject { reason } => {
+            if mint_already_bound {
+                return Ok(ProcessOutcome::Pending);
+            }
             state::finish_deposit(&hash, SeenState::Rejected);
             Ok(ProcessOutcome::Rejected { reason })
         }
@@ -284,99 +366,152 @@ pub async fn process_notify(
             tag,
             source,
             reason,
-        } => Ok(quarantine(&hash, drops, tag, source, reason)),
+        } => {
+            if mint_already_bound {
+                return Ok(ProcessOutcome::Pending);
+            }
+            Ok(quarantine(&hash, drops, tag, source, reason))
+        }
         DepositDecision::Credit {
             account,
             drops,
             tag,
         } => {
-            // Phase-1 mint caps: an over-cap deposit is held for governance review,
-            // never auto-minted (single-cluster-trust risk control).
-            if drops > cfg.max_mint_per_tx_drops {
+            let candidate = DepositMintIntent {
+                ledger_id: cfg.ledger_id,
+                account,
+                drops,
+                memo: deposit_memo(&hash),
+                created_at_time,
+                tag,
+            };
+            let intent = match bound_intent {
+                Some(bound) if bound != candidate => return Ok(ProcessOutcome::Pending),
+                Some(bound) => bound,
+                None => candidate,
+            };
+
+            // A bound deposit may already have minted without a reply. Keep its
+            // original claim pending if either mint cap denies admission.
+            if intent.drops > cfg.max_mint_per_tx_drops {
+                if mint_already_bound {
+                    return Ok(ProcessOutcome::Pending);
+                }
                 return Ok(quarantine(
                     &hash,
-                    drops,
-                    Some(tag),
+                    intent.drops,
+                    Some(intent.tag),
                     None, // recovery here is attribute-and-mint to the known account
                     format!(
-                        "exceeds per-tx mint cap ({drops} > {})",
+                        "exceeds per-tx mint cap ({} > {})",
+                        intent.drops,
                         cfg.max_mint_per_tx_drops
                     ),
                 ));
             }
             // Re-check halt right before the commit (it may have flipped during the
-            // verify await). Leave the claim Pending for a clean post-resume retry.
+            // verify await).
             if state::is_halted() {
-                state::release_deposit(&hash);
+                release_if_unbound();
                 return Ok(ProcessOutcome::Pending);
             }
             // Reserve the rolling-window budget SYNCHRONOUSLY before the mint so
             // concurrent in-flight mints cannot collectively exceed the cap.
-            if !state::try_reserve_window(
+            let Some(reservation) = state::try_reserve_window(
                 now_nanos,
-                drops,
+                intent.drops,
                 cfg.mint_window_secs,
                 cfg.max_mint_per_window_drops,
-            ) {
+            ) else {
+                if mint_already_bound {
+                    return Ok(ProcessOutcome::Pending);
+                }
                 return Ok(quarantine(
                     &hash,
-                    drops,
-                    Some(tag),
+                    intent.drops,
+                    Some(intent.tag),
                     None,
                     "exceeds per-window mint cap".to_string(),
                 ));
+            };
+            if !mint_already_bound && !state::bind_deposit_mint(&hash, intent.clone()) {
+                state::release_window(reservation);
+                return Ok(ProcessOutcome::Pending);
             }
             // Idempotent mint.
             match ledger
-                .mint(account, drops, deposit_memo(&hash), created_at_time)
+                .mint(
+                    intent.account,
+                    intent.drops,
+                    intent.memo,
+                    intent.created_at_time,
+                )
                 .await
             {
                 Ok(block) => {
-                    // CAS terminal write: finalize + emit the event + keep the window
-                    // reservation ONLY if we still own the Pending claim. A
-                    // stale-reclaim duplicate (deduped by the ledger) finds Minted
-                    // and releases its duplicate reservation instead of double-
-                    // counting the tally (which would spuriously trip a halt).
+                    // A mint receipt can settle the still-Pending deposit even if
+                    // another attempt reclaimed it using the same ledger identity.
+                    // Only one callback records the event and keeps its reservation.
                     if state::finish_deposit_if_pending(
                         &hash,
-                        SeenState::Minted { drops, block, tag },
+                        SeenState::Minted {
+                            drops: intent.drops,
+                            block,
+                            tag: intent.tag,
+                        },
                     ) {
                         state::append_event(Event::DepositMinted {
                             tx_hash: hash.0.clone(),
-                            tag,
-                            drops,
+                            tag: intent.tag,
+                            drops: intent.drops,
                             block,
                         });
-                        Ok(ProcessOutcome::Minted { block, drops })
+                        Ok(ProcessOutcome::Minted {
+                            block,
+                            drops: intent.drops,
+                        })
                     } else {
-                        state::release_window(drops);
+                        state::release_window(reservation);
                         match state::get_deposit(&hash) {
                             Some(SeenState::Minted { drops, block, .. }) => {
                                 Ok(ProcessOutcome::Minted { block, drops })
                             }
-                            _ => Ok(ProcessOutcome::Minted { block, drops }),
+                            _ => Ok(ProcessOutcome::Minted {
+                                block,
+                                drops: intent.drops,
+                            }),
                         }
                     }
                 }
                 Err(LedgerError::TimestampOutOfWindow) => {
-                    // created_at_time aged out of the ledger dedup window — the mint
-                    // is definitively not applied and can never succeed under this
-                    // stale timestamp. Do NOT loop; route to quarantine (still
-                    // backed) for governance attribute-and-mint with a fresh time.
-                    state::release_window(drops);
-                    Ok(quarantine(
-                        &hash,
-                        drops,
-                        Some(tag),
-                        None,
-                        "mint timestamp aged out of ledger window; recover via governance"
-                            .to_string(),
-                    ))
+                    state::release_window(reservation);
+                    match state::get_deposit(&hash) {
+                        Some(ref seen) if owns_claim(seen, now_nanos, created_at_time) => {
+                            // The rejection establishes only this call's outcome.
+                            // A reclaimed claim may have an earlier accepted mint.
+                            if !fresh_claim {
+                                return Err(
+                                    "mint timestamp rejected; prior mint unresolved, governance review required"
+                                        .to_string(),
+                                );
+                            }
+                            Ok(quarantine(
+                                &hash,
+                                intent.drops,
+                                Some(intent.tag),
+                                None,
+                                "initial mint timestamp rejected by ledger; held for governance review"
+                                    .to_string(),
+                            ))
+                        }
+                        Some(seen) => Ok(outcome_from_state(seen)),
+                        None => Ok(ProcessOutcome::Pending),
+                    }
                 }
                 Err(e) => {
                     // Transient: release the reservation, leave the claim Pending
                     // (created_at_time preserved) so a retry dedups. Do NOT finish.
-                    state::release_window(drops);
+                    state::release_window(reservation);
                     Err(format!("mint failed: {e:?}"))
                 }
             }
@@ -778,24 +913,57 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
+    struct LostReplyLedger {
+        inner: FakeLedger,
+        timestamps: std::cell::RefCell<Vec<u64>>,
+    }
+
+    impl LedgerClient for LostReplyLedger {
+        async fn mint(
+            &self,
+            to: StorableAccount,
+            drops: Drops,
+            mut memo: Vec<u8>,
+            created_at_time: u64,
+        ) -> Result<u64, LedgerError> {
+            self.timestamps.borrow_mut().push(created_at_time);
+            let first = self.inner.mint_count() == 0;
+            // FakeLedger keys on memo alone. Include the timestamp in that
+            // key to simulate the ICRC ledger's distinct transfer requests.
+            memo.extend_from_slice(&created_at_time.to_be_bytes());
+            let block = self.inner.mint(to, drops, memo, created_at_time).await?;
+            if first {
+                Err(LedgerError::Transfer("simulated lost mint reply".into()))
+            } else {
+                Ok(block)
+            }
+        }
+
+        async fn burn_from(
+            &self,
+            _: StorableAccount,
+            _: Drops,
+            _: Vec<u8>,
+            _: u64,
+        ) -> Result<u64, LedgerError> {
+            unreachable!("deposit recovery only mints")
+        }
+
+        async fn total_supply(&self) -> Result<Drops, LedgerError> {
+            Ok(self.inner.supply())
+        }
+    }
+
     #[test]
     fn driver_idempotent_mint_backstops_a_lost_finish() {
-        // Simulate the narrow trap window: a successful ledger mint whose durable
-        // finish was lost (claim still Pending). A reclaim re-mints, but the ledger
-        // dedups by memo, so supply rises only once.
-        let (acct, tag) = register(43);
+        state::reset_for_test();
+        let (_, tag) = register(43);
         let h = hash64(4);
         let txh = TxHash::normalized(&h);
         let cfg = test_cfg();
-        let ledger = FakeLedger::default();
-        // First mint "succeeds" but finish is lost: claim manually, mint directly.
-        let cat = match state::claim_deposit(&txh, 1_000, CLAIM_STALE_NANOS) {
-            crate::state::ClaimResult::Claimed { created_at_time } => created_at_time,
-            _ => panic!("expected fresh claim"),
-        };
-        let _ = block_on(ledger.mint(acct, 2_000_000, deposit_memo(&txh), cat)).unwrap();
-        assert_eq!(ledger.supply(), 2_000_000);
-        // Now a stale-reclaim retry runs the full driver: re-mint dedups.
+        let ledger = LostReplyLedger::default();
+        let original = 1_000;
         let rippled = FakeRippled::with_deposit_tx(vtx(
             DeliveredAmount::Drops(2_000_000),
             Some(tag),
@@ -803,14 +971,458 @@ mod tests {
             "Payment",
             true,
         ));
-        let later = 1_000 + CLAIM_STALE_NANOS + 1;
+        let first = block_on(process_notify(&rippled, &ledger, &h, original, CUSTODY, &cfg));
+        assert!(first.unwrap_err().contains("simulated lost mint reply"));
+        assert_eq!(ledger.inner.supply(), 2_000_000);
+        assert_eq!(state::event_count(), 0);
+
+        let first_retry = original + CLAIM_STALE_NANOS + 1;
+        let unavailable = FakeRippled::with_deposit_tx(XrpTxOutcome::Pending);
+        let pending = block_on(process_notify(
+            &unavailable,
+            &ledger,
+            &h,
+            first_retry,
+            CUSTODY,
+            &cfg,
+        ))
+        .unwrap();
+        assert_eq!(pending, ProcessOutcome::Pending);
+        let retained = state::get_deposit(&txh);
+        assert_eq!(ledger.inner.mint_count(), 1);
+
+        let later = first_retry + CLAIM_STALE_NANOS + 1;
         let out = block_on(process_notify(&rippled, &ledger, &h, later, CUSTODY, &cfg)).unwrap();
-        assert!(matches!(out, ProcessOutcome::Minted { .. }));
         assert_eq!(
-            ledger.supply(),
-            2_000_000,
-            "idempotent: supply rose only once"
+            ledger.timestamps.borrow().as_slice(),
+            [original, original],
+            "claim after pending retry: {retained:?}, final supply: {}",
+            ledger.inner.supply(),
         );
+        assert_eq!(
+            retained,
+            Some(SeenState::Pending {
+                since_nanos: first_retry,
+                created_at_time: original,
+            })
+        );
+        assert!(matches!(
+            out,
+            ProcessOutcome::Minted {
+                block: 1,
+                drops: 2_000_000
+            }
+        ));
+        assert_eq!(ledger.inner.supply(), 2_000_000);
+        assert_eq!(state::event_count(), 1);
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct MintRequest {
+        account: StorableAccount,
+        drops: Drops,
+        memo: Vec<u8>,
+        created_at_time: u64,
+    }
+
+    // The first mint commits in the fake, but its receipt is lost. A repeat
+    // can return that receipt only for an identical request. Changed requests
+    // are recorded at the driver boundary and never applied by this fixture.
+    #[derive(Default)]
+    struct RetryEvidenceLedger {
+        inner: FakeLedger,
+        requests: std::cell::RefCell<Vec<MintRequest>>,
+        first_block: std::cell::Cell<Option<u64>>,
+    }
+
+    impl LedgerClient for RetryEvidenceLedger {
+        async fn mint(
+            &self,
+            account: StorableAccount,
+            drops: Drops,
+            memo: Vec<u8>,
+            created_at_time: u64,
+        ) -> Result<u64, LedgerError> {
+            let request = MintRequest {
+                account,
+                drops,
+                memo,
+                created_at_time,
+            };
+            let original = self.requests.borrow().first().cloned();
+            self.requests.borrow_mut().push(request.clone());
+            match original {
+                Some(original) if original == request => Ok(self.first_block.get().unwrap()),
+                Some(_) => Err(LedgerError::Transfer(
+                    "fixture rejected a changed mint request".into(),
+                )),
+                None => {
+                    let block = self
+                        .inner
+                        .mint(
+                            request.account,
+                            request.drops,
+                            request.memo,
+                            request.created_at_time,
+                        )
+                        .await?;
+                    self.first_block.set(Some(block));
+                    Err(LedgerError::Call(
+                        "fixture lost the first mint receipt".into(),
+                    ))
+                }
+            }
+        }
+
+        async fn burn_from(
+            &self,
+            _: StorableAccount,
+            _: Drops,
+            _: Vec<u8>,
+            _: u64,
+        ) -> Result<u64, LedgerError> {
+            unreachable!("the evidence fixture observes mint requests only")
+        }
+
+        async fn total_supply(&self) -> Result<Drops, LedgerError> {
+            Ok(self.inner.supply())
+        }
+    }
+
+    #[test]
+    fn driver_xrp37_changed_mint_inputs_stay_pending_until_original_request_replays() {
+        let hash = hash64(4);
+        let txh = TxHash::normalized(&hash);
+        let first_time = 1_000;
+        let retry_time = first_time + CLAIM_STALE_NANOS;
+        let original_drops = 2_000_000;
+        let cfg = test_cfg();
+
+        for (case, change_amount, change_tag, change_ledger) in [
+            ("unchanged control", false, false, false),
+            ("changed amount", true, false, false),
+            ("changed tag", false, true, false),
+            ("changed ledger", false, false, true),
+        ] {
+            state::reset_for_test();
+            let events_before = state::event_count();
+            let (account, tag) = register(53);
+            let (other, other_tag) = register(54);
+            let ledger = RetryEvidenceLedger::default();
+            let evidence = |drops, tag| {
+                FakeRippled::with_deposit_tx(vtx(
+                    DeliveredAmount::Drops(drops),
+                    Some(tag),
+                    Some(CUSTODY),
+                    "Payment",
+                    true,
+                ))
+            };
+            let original = evidence(original_drops, tag);
+            let first = block_on(process_notify(
+                &original, &ledger, &hash, first_time, CUSTODY, &cfg,
+            ));
+            assert!(first
+                .unwrap_err()
+                .contains("fixture lost the first mint receipt"));
+            assert_eq!(ledger.inner.supply(), original_drops);
+            assert_eq!(state::event_count(), events_before);
+            assert_eq!(
+                state::get_deposit_mint_phase(&txh),
+                Some(DepositMintPhase::Bound(DepositMintIntent {
+                    ledger_id: cfg.ledger_id,
+                    account: account.clone(),
+                    drops: original_drops,
+                    memo: deposit_memo(&txh),
+                    created_at_time: first_time,
+                    tag,
+                })),
+                "{case}"
+            );
+
+            // Inject the post-verifier output. Changed facts for one finalized
+            // payment are synthetic here, outside consistent XRPL evidence.
+            let drops = original_drops + u128::from(change_amount);
+            let retry_tag = if change_tag { other_tag } else { tag };
+            let retry_evidence = evidence(drops, retry_tag);
+            let mut retry_cfg = cfg.clone();
+            if change_ledger {
+                retry_cfg.ledger_id = Principal::from_slice(&[99; 10]);
+            }
+            let retry = block_on(process_notify(
+                &retry_evidence,
+                &ledger,
+                &hash,
+                retry_time,
+                CUSTODY,
+                &retry_cfg,
+            ));
+
+            if change_amount || change_tag || change_ledger {
+                assert_eq!(retry.unwrap(), ProcessOutcome::Pending, "{case}");
+                assert_eq!(state::event_count(), events_before, "{case}");
+                assert_eq!(
+                    state::get_deposit(&txh),
+                    Some(SeenState::Pending {
+                        since_nanos: retry_time,
+                        created_at_time: first_time,
+                    }),
+                    "{case}"
+                );
+
+                let later = retry_time + CLAIM_STALE_NANOS;
+                assert_eq!(
+                    block_on(process_notify(
+                        &original, &ledger, &hash, later, CUSTODY, &cfg,
+                    ))
+                    .unwrap(),
+                    ProcessOutcome::Minted {
+                        block: 1,
+                        drops: original_drops,
+                    },
+                    "{case}"
+                );
+                assert_eq!(state::event_count(), events_before + 1, "{case}");
+            } else {
+                assert_eq!(
+                    retry.unwrap(),
+                    ProcessOutcome::Minted {
+                        block: 1,
+                        drops: original_drops
+                    }
+                );
+                assert_eq!(state::event_count(), events_before + 1, "{case}");
+            }
+
+            let requests = ledger.requests.borrow();
+            assert_eq!(requests.len(), 2, "{case}");
+            assert_eq!(requests[0].account, account, "{case}");
+            assert_eq!(requests[1].account, account, "{case}");
+            assert_eq!(requests[0].drops, original_drops, "{case}");
+            assert_eq!(requests[1].drops, original_drops, "{case}");
+            assert_eq!(requests[1].memo, requests[0].memo, "{case}");
+            assert_eq!(requests[0].created_at_time, first_time, "{case}");
+            assert_eq!(requests[1].created_at_time, first_time, "{case}");
+            assert_eq!(ledger.inner.mint_count(), 1, "{case}");
+            assert_eq!(ledger.inner.supply(), original_drops, "{case}");
+            assert_eq!(state::tallies().derived_supply(), original_drops, "{case}");
+            assert!(state::get_deposit_mint_phase(&txh).is_none(), "{case}");
+            let _ = other;
+        }
+    }
+
+    #[test]
+    fn driver_xrp37_changed_terminal_evidence_cannot_override_unresolved_mint() {
+        let hash = hash64(4);
+        let txh = TxHash::normalized(&hash);
+        let first_time = 1_000;
+        let retry_time = first_time + CLAIM_STALE_NANOS;
+        let drops = 2_000_000;
+        let cfg = test_cfg();
+
+        for quarantine in [true, false] {
+            state::reset_for_test();
+            let events_before = state::event_count();
+            let (_, tag) = register(53);
+            let ledger = RetryEvidenceLedger::default();
+            let original = FakeRippled::with_deposit_tx(vtx(
+                DeliveredAmount::Drops(drops),
+                Some(tag),
+                Some(CUSTODY),
+                "Payment",
+                true,
+            ));
+            let first = block_on(process_notify(
+                &original, &ledger, &hash, first_time, CUSTODY, &cfg,
+            ));
+            assert!(first
+                .unwrap_err()
+                .contains("fixture lost the first mint receipt"));
+            assert_eq!(ledger.inner.supply(), drops);
+            assert_eq!(state::event_count(), events_before);
+
+            let (tag, destination) = if quarantine {
+                (None, CUSTODY)
+            } else {
+                (Some(tag), "rDifferentSyntheticDestination")
+            };
+            let changed = FakeRippled::with_deposit_tx(vtx(
+                DeliveredAmount::Drops(drops),
+                tag,
+                Some(destination),
+                "Payment",
+                true,
+            ));
+            let outcome = block_on(process_notify(
+                &changed, &ledger, &hash, retry_time, CUSTODY, &cfg,
+            ))
+            .unwrap();
+
+            assert_eq!(outcome, ProcessOutcome::Pending);
+            assert_eq!(
+                state::get_deposit(&txh),
+                Some(SeenState::Pending {
+                    since_nanos: retry_time,
+                    created_at_time: first_time,
+                })
+            );
+            assert!(state::get_quarantine(&txh).is_none());
+            assert_eq!(state::tallies().quarantined, 0);
+            assert_eq!(ledger.requests.borrow().len(), 1);
+            assert_eq!(state::event_count(), events_before);
+
+            let later = retry_time + CLAIM_STALE_NANOS;
+            assert_eq!(
+                block_on(process_notify(
+                    &original, &ledger, &hash, later, CUSTODY, &cfg,
+                ))
+                .unwrap(),
+                ProcessOutcome::Minted { block: 1, drops }
+            );
+            assert_eq!(ledger.requests.borrow().len(), 2);
+            assert_eq!(ledger.inner.supply(), drops);
+            assert_eq!(state::tallies().derived_supply(), drops);
+            assert_eq!(state::event_count(), events_before + 1);
+            assert!(state::get_deposit_mint_phase(&txh).is_none());
+        }
+    }
+
+    #[test]
+    fn driver_xrp37_legacy_pending_without_mint_phase_stays_held() {
+        use std::cell::Cell;
+
+        state::reset_for_test();
+        let hash = hash64(15);
+        let txh = TxHash::normalized(&hash);
+        let original = 1_000;
+        state::finish_deposit(
+            &txh,
+            SeenState::Pending {
+                since_nanos: original,
+                created_at_time: original,
+            },
+        );
+        let rippled = FakeRippled::with_deposit_tx(XrpTxOutcome::Pending);
+        let ledger = FakeLedger::default();
+        let admitted = Cell::new(false);
+        let result = block_on(process_notify_with_admission(
+            &rippled,
+            &ledger,
+            &hash,
+            original + CLAIM_STALE_NANOS,
+            CUSTODY,
+            &test_cfg(),
+            || {
+                admitted.set(true);
+                true
+            },
+        ));
+
+        assert!(matches!(
+            result,
+            Err(message) if message.contains("legacy pending deposit has unresolved mint history")
+        ));
+        assert!(!admitted.get());
+        assert_eq!(ledger.mint_count(), 0);
+        assert_eq!(
+            state::get_deposit(&txh),
+            Some(SeenState::Pending {
+                since_nanos: original,
+                created_at_time: original,
+            })
+        );
+        assert!(state::get_deposit_mint_phase(&txh).is_none());
+        assert!(state::get_quarantine(&txh).is_none());
+    }
+
+    #[test]
+    fn driver_late_pending_verification_cannot_release_newer_claim() {
+        use crate::xrpl::rpc::{XrpAccountInfo, XrpTxStatus};
+        use std::cell::RefCell;
+        use std::future::{poll_fn, Future};
+        use std::task::{Context, Poll, Waker};
+
+        #[derive(Default)]
+        struct DeferredLookup {
+            reply: RefCell<Option<XrpTxOutcome>>,
+        }
+
+        impl RippledClient for DeferredLookup {
+            async fn deposit_tx(&self, _: &str) -> Result<XrpTxOutcome, String> {
+                poll_fn(|_| match self.reply.borrow_mut().take() {
+                    Some(outcome) => Poll::Ready(Ok(outcome)),
+                    None => Poll::Pending,
+                })
+                .await
+            }
+
+            async fn tx_status(&self, _: &str) -> Result<XrpTxStatus, String> {
+                unreachable!()
+            }
+
+            async fn account_info(&self, _: &str) -> Result<XrpAccountInfo, String> {
+                unreachable!()
+            }
+
+            async fn reserve_base(&self) -> Result<Drops, String> {
+                unreachable!()
+            }
+
+            async fn submit(&self, _: &str) -> Result<String, String> {
+                unreachable!()
+            }
+        }
+
+        state::reset_for_test();
+        let (_, tag) = register(47);
+        let hash = hash64(11);
+        let txh = TxHash::normalized(&hash);
+        let cfg = test_cfg();
+        let ledger = FakeLedger::default();
+        let original = 1_000;
+        let reclaimed = original + CLAIM_STALE_NANOS + 1;
+        let first_rpc = DeferredLookup::default();
+        let retry_rpc = DeferredLookup::default();
+        let mut first = std::pin::pin!(process_notify(
+            &first_rpc, &ledger, &hash, original, CUSTODY, &cfg
+        ));
+        let mut retry = std::pin::pin!(process_notify(
+            &retry_rpc, &ledger, &hash, reclaimed, CUSTODY, &cfg
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(retry.as_mut().poll(&mut cx).is_pending());
+        let newer = Some(SeenState::Pending {
+            since_nanos: reclaimed,
+            created_at_time: original,
+        });
+        assert_eq!(state::get_deposit(&txh), newer);
+
+        *first_rpc.reply.borrow_mut() = Some(XrpTxOutcome::Pending);
+        assert_eq!(
+            first.as_mut().poll(&mut cx),
+            Poll::Ready(Ok(ProcessOutcome::Pending))
+        );
+        assert_eq!(
+            state::get_deposit(&txh),
+            newer,
+            "the old reply released the newer claim"
+        );
+        assert_eq!(ledger.mint_count(), 0);
+
+        *retry_rpc.reply.borrow_mut() = Some(vtx(
+            DeliveredAmount::Drops(2_000_000),
+            Some(tag),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        ));
+        assert!(matches!(
+            retry.as_mut().poll(&mut cx),
+            Poll::Ready(Ok(ProcessOutcome::Minted { drops: 2_000_000, .. }))
+        ));
+        assert_eq!(ledger.mint_count(), 1);
     }
 
     #[test]
@@ -883,6 +1495,132 @@ mod tests {
     }
 
     #[test]
+    fn notify_rate_limit_bounds_reads_and_keeps_other_callers_and_retries_available() {
+        use crate::guard::deposit_rate::{admit, READS_PER_WINDOW, WINDOW_NANOS};
+        use crate::xrpl::rpc::{XrpAccountInfo, XrpTxStatus};
+        use std::cell::Cell;
+
+        #[derive(Default)]
+        struct CountReads(Cell<u32>);
+
+        impl RippledClient for CountReads {
+            async fn deposit_tx(&self, _: &str) -> Result<XrpTxOutcome, String> {
+                self.0.set(self.0.get() + 1);
+                Ok(XrpTxOutcome::Pending)
+            }
+            async fn tx_status(&self, _: &str) -> Result<XrpTxStatus, String> {
+                unreachable!()
+            }
+            async fn account_info(&self, _: &str) -> Result<XrpAccountInfo, String> {
+                unreachable!()
+            }
+            async fn reserve_base(&self) -> Result<Drops, String> {
+                unreachable!()
+            }
+            async fn submit(&self, _: &str) -> Result<String, String> {
+                unreachable!()
+            }
+        }
+
+        state::reset_for_test();
+        let rippled = CountReads::default();
+        let ledger = FakeLedger::default();
+        let cfg = test_cfg();
+        let first = Principal::from_slice(&[11]);
+        let second = Principal::from_slice(&[12]);
+        let hash = hash64(1);
+        let stale = TxHash::normalized(&hash64(2));
+        let done = TxHash::normalized(&hash64(3));
+        let now = CLAIM_STALE_NANOS + 10;
+        state::claim_deposit(&stale, 1, CLAIM_STALE_NANOS);
+        let stale_claim = state::get_deposit(&stale);
+        state::finish_deposit(
+            &done,
+            SeenState::Minted {
+                drops: 42,
+                block: 7,
+                tag: 1,
+            },
+        );
+
+        let notify = |caller, hash: &str, at| {
+            block_on(process_notify_with_admission(
+                &rippled,
+                &ledger,
+                hash,
+                at,
+                CUSTODY,
+                &cfg,
+                || admit(caller, at),
+            ))
+            .unwrap()
+        };
+
+        for _ in 0..READS_PER_WINDOW {
+            assert_eq!(notify(first, &hash, now), ProcessOutcome::Pending);
+        }
+        assert_eq!(rippled.0.get(), u32::from(READS_PER_WINDOW));
+        assert_eq!(
+            notify(first, stale.as_str(), now + 1),
+            ProcessOutcome::Pending
+        );
+        assert_eq!(state::get_deposit(&stale), stale_claim);
+        assert_eq!(
+            notify(first, &hash, now + WINDOW_NANOS - 1),
+            ProcessOutcome::Pending
+        );
+        assert_eq!(state::get_deposit(&TxHash::normalized(&hash)), None);
+        assert_eq!(
+            notify(first, done.as_str(), now + WINDOW_NANOS - 1),
+            ProcessOutcome::Minted {
+                drops: 42,
+                block: 7
+            }
+        );
+        assert_eq!(rippled.0.get(), u32::from(READS_PER_WINDOW));
+
+        assert_eq!(
+            notify(second, &hash, now + WINDOW_NANOS - 1),
+            ProcessOutcome::Pending
+        );
+        assert_eq!(rippled.0.get(), u32::from(READS_PER_WINDOW) + 1);
+        assert_eq!(
+            notify(first, &hash, now + WINDOW_NANOS),
+            ProcessOutcome::Pending
+        );
+        assert_eq!(rippled.0.get(), u32::from(READS_PER_WINDOW) + 2);
+        assert_eq!(state::runtime().verifications_in_flight, 0);
+    }
+
+    #[test]
+    fn notify_global_verification_cap_defers_before_caller_admission() {
+        state::reset_for_test();
+        for _ in 0..MAX_CONCURRENT_VERIFICATIONS {
+            assert!(state::try_begin_verification(MAX_CONCURRENT_VERIFICATIONS));
+        }
+        let hash = hash64(1);
+        assert_eq!(
+            block_on(process_notify_with_admission(
+                &FakeRippled::default(),
+                &FakeLedger::default(),
+                &hash,
+                1,
+                CUSTODY,
+                &test_cfg(),
+                || panic!("global cap must defer before spending caller quota"),
+            ))
+            .unwrap(),
+            ProcessOutcome::Pending
+        );
+        assert_eq!(state::get_deposit(&TxHash::normalized(&hash)), None);
+        assert_eq!(
+            state::runtime().verifications_in_flight,
+            MAX_CONCURRENT_VERIFICATIONS
+        );
+        state::reset_for_test();
+    }
+
+    #[test]
     fn driver_per_tx_cap_quarantines() {
         let (_a, tag) = register(45);
         let h = hash64(8);
@@ -906,6 +1644,158 @@ mod tests {
     }
 
     #[test]
+    fn driver_window_cap_denies_reclaim_without_quarantining_uncertain_mint() {
+        state::reset_for_test();
+        let (_, tag) = register(50);
+        let uncertain = hash64(4);
+        let filler = hash64(5);
+        let fresh = hash64(6);
+        let txh = TxHash::normalized(&uncertain);
+        let drops = 2_000_000;
+        let mut cfg = test_cfg();
+        cfg.max_mint_per_window_drops = drops;
+        let ledger = LostReplyLedger::default();
+        let rippled = FakeRippled::with_deposit_tx(vtx(
+            DeliveredAmount::Drops(drops),
+            Some(tag),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        ));
+        let notify =
+            |hash, now| block_on(process_notify(&rippled, &ledger, hash, now, CUSTODY, &cfg));
+        let original = 1_000;
+        assert!(notify(&uncertain, original)
+            .unwrap_err()
+            .contains("simulated lost mint reply"));
+        assert_eq!(ledger.inner.supply(), drops);
+        assert_eq!(state::event_count(), 0);
+
+        let window_start = original + 1;
+        assert_eq!(
+            notify(&filler, window_start).unwrap(),
+            ProcessOutcome::Minted { block: 2, drops }
+        );
+        assert_eq!(state::runtime().minted_in_window, drops);
+
+        let reclaimed = original + CLAIM_STALE_NANOS + 1;
+        let denied = notify(&uncertain, reclaimed).unwrap();
+        assert!(
+            state::get_quarantine(&txh).is_none(),
+            "reclaimed deposit entered quarantine: {denied:?}"
+        );
+        assert_eq!(denied, ProcessOutcome::Pending);
+        assert_eq!(
+            state::get_deposit(&txh),
+            Some(SeenState::Pending {
+                since_nanos: reclaimed,
+                created_at_time: original,
+            })
+        );
+        assert_eq!(
+            ledger.timestamps.borrow().as_slice(),
+            [original, window_start]
+        );
+        assert_eq!(ledger.inner.supply(), 2 * drops);
+        assert_eq!(state::event_count(), 1);
+        assert_eq!(state::tallies().quarantined, 0);
+        assert_eq!(state::runtime().mint_window_start_nanos, window_start);
+        assert_eq!(state::runtime().minted_in_window, drops);
+
+        // The same full window still quarantines a first attempt.
+        assert!(matches!(
+            notify(&fresh, reclaimed + 1),
+            Ok(ProcessOutcome::Quarantined { .. })
+        ));
+        assert_eq!(
+            state::get_quarantine(&TxHash::normalized(&fresh))
+                .unwrap()
+                .drops,
+            drops
+        );
+        assert_eq!(ledger.inner.mint_count(), 2);
+        assert_eq!(state::runtime().minted_in_window, drops);
+
+        let later = window_start + cfg.mint_window_secs * 1_000_000_000;
+        let credited = ProcessOutcome::Minted { block: 1, drops };
+        assert_eq!(notify(&uncertain, later).unwrap(), credited);
+        assert_eq!(notify(&uncertain, later + 1).unwrap(), credited);
+        assert_eq!(
+            ledger.timestamps.borrow().as_slice(),
+            [original, window_start, original]
+        );
+        assert_eq!(ledger.inner.supply(), 2 * drops);
+        assert_eq!(state::tallies().derived_supply(), 2 * drops);
+        assert_eq!(
+            state::tallies().quarantined,
+            drops,
+            "only the fresh denial is quarantined"
+        );
+        assert_eq!(state::event_count(), 3);
+        assert_eq!(state::runtime().mint_window_start_nanos, later);
+        assert_eq!(state::runtime().minted_in_window, drops);
+    }
+
+    #[test]
+    fn driver_per_tx_cap_denies_reclaim_without_quarantining_uncertain_mint() {
+        state::reset_for_test();
+        let (_, tag) = register(51);
+        let hash = hash64(4);
+        let txh = TxHash::normalized(&hash);
+        let drops = 2_000_000;
+        let cfg = test_cfg();
+        let ledger = LostReplyLedger::default();
+        let rippled = FakeRippled::with_deposit_tx(vtx(
+            DeliveredAmount::Drops(drops),
+            Some(tag),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        ));
+        let notify = |now, cfg: &Config| {
+            block_on(process_notify(&rippled, &ledger, &hash, now, CUSTODY, cfg))
+        };
+        let original = 1_000;
+        assert!(notify(original, &cfg)
+            .unwrap_err()
+            .contains("simulated lost mint reply"));
+        assert_eq!(ledger.inner.supply(), drops);
+
+        // Keep the payment facts fixed while exercising the adjacent cap gate.
+        let mut lower_cap = cfg.clone();
+        lower_cap.max_mint_per_tx_drops = drops - 1;
+        let reclaimed = original + CLAIM_STALE_NANOS + 1;
+        let denied = notify(reclaimed, &lower_cap).unwrap();
+        assert!(
+            state::get_quarantine(&txh).is_none(),
+            "reclaimed deposit entered quarantine: {denied:?}"
+        );
+        assert_eq!(denied, ProcessOutcome::Pending);
+        assert_eq!(
+            state::get_deposit(&txh),
+            Some(SeenState::Pending {
+                since_nanos: reclaimed,
+                created_at_time: original,
+            })
+        );
+        assert_eq!(ledger.timestamps.borrow().as_slice(), [original]);
+        assert_eq!(state::runtime().minted_in_window, 0);
+        assert_eq!(state::event_count(), 0);
+
+        let later = reclaimed + CLAIM_STALE_NANOS;
+        assert_eq!(
+            notify(later, &cfg).unwrap(),
+            ProcessOutcome::Minted { block: 1, drops }
+        );
+        assert_eq!(ledger.timestamps.borrow().as_slice(), [original, original]);
+        assert_eq!(ledger.inner.supply(), drops);
+        assert_eq!(state::tallies().derived_supply(), drops);
+        assert_eq!(state::tallies().quarantined, 0);
+        assert_eq!(state::event_count(), 1);
+        assert_eq!(state::runtime().minted_in_window, drops);
+    }
+
+    #[test]
     fn driver_rejects_malformed_hash() {
         let rippled = FakeRippled::with_deposit_tx(XrpTxOutcome::Pending);
         let ledger = FakeLedger::default();
@@ -922,9 +1812,8 @@ mod tests {
 
     #[test]
     fn driver_quarantines_when_mint_timestamp_aged_out() {
-        // Review fix: a mint whose created_at_time aged out of the ledger's 24h
-        // dedup window must NOT loop forever on the stale timestamp — it routes to
-        // quarantine (still backed) for governance attribute-and-mint.
+        // A definitive rejection of the initial mint retains the governance hold.
+        state::reset_for_test();
         let (_a, tag) = register(46);
         let h = hash64(9);
         let rippled = FakeRippled::with_deposit_tx(vtx(
@@ -948,6 +1837,224 @@ mod tests {
         assert!(matches!(out, ProcessOutcome::Quarantined { .. }));
         assert!(state::get_quarantine(&TxHash::normalized(&h)).is_some());
         assert_eq!(ledger.supply(), 0, "aged-out mint never credited");
+    }
+
+    struct DeferredMint {
+        account: StorableAccount,
+        drops: Drops,
+        memo: Vec<u8>,
+        timestamp: u64,
+    }
+
+    #[derive(Default)]
+    struct DeferredMintLedger {
+        inner: FakeLedger,
+        calls: std::cell::RefCell<Vec<DeferredMint>>,
+        replies: [std::cell::RefCell<Option<Result<u64, LedgerError>>>; 2],
+    }
+
+    impl DeferredMintLedger {
+        fn apply(&self, call: usize) -> u64 {
+            let calls = self.calls.borrow();
+            let mint = &calls[call];
+            let mut memo = mint.memo.clone();
+            memo.extend_from_slice(&mint.timestamp.to_be_bytes());
+            block_on(
+                self.inner
+                    .mint(mint.account.clone(), mint.drops, memo, mint.timestamp),
+            )
+            .unwrap()
+        }
+
+        fn reply(&self, call: usize, result: Result<u64, LedgerError>) {
+            *self.replies[call].borrow_mut() = Some(result);
+        }
+    }
+
+    impl LedgerClient for DeferredMintLedger {
+        async fn mint(
+            &self,
+            account: StorableAccount,
+            drops: Drops,
+            memo: Vec<u8>,
+            timestamp: u64,
+        ) -> Result<u64, LedgerError> {
+            let call = self.calls.borrow().len();
+            self.calls.borrow_mut().push(DeferredMint {
+                account,
+                drops,
+                memo,
+                timestamp,
+            });
+            std::future::poll_fn(|_| match self.replies[call].borrow_mut().take() {
+                Some(reply) => std::task::Poll::Ready(reply),
+                None => std::task::Poll::Pending,
+            })
+            .await
+        }
+
+        async fn burn_from(
+            &self,
+            _: StorableAccount,
+            _: Drops,
+            _: Vec<u8>,
+            _: u64,
+        ) -> Result<u64, LedgerError> {
+            unreachable!("deposit verification only mints")
+        }
+
+        async fn total_supply(&self) -> Result<Drops, LedgerError> {
+            Ok(self.inner.supply())
+        }
+    }
+
+    fn check_late_timestamp_expiry(retry_already_credited: bool) {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        state::reset_for_test();
+        let (_, tag) = register(48);
+        let hash = hash64(12);
+        let txh = TxHash::normalized(&hash);
+        let cfg = test_cfg();
+        let ledger = DeferredMintLedger::default();
+        let drops = 2_000_000;
+        let rippled = FakeRippled::with_deposit_tx(vtx(
+            DeliveredAmount::Drops(drops),
+            Some(tag),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        ));
+        let original = 1_000;
+        let reclaimed = original + CLAIM_STALE_NANOS + 1;
+        let mut first = std::pin::pin!(process_notify(
+            &rippled, &ledger, &hash, original, CUSTODY, &cfg
+        ));
+        let mut retry = std::pin::pin!(process_notify(
+            &rippled, &ledger, &hash, reclaimed, CUSTODY, &cfg
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(retry.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(ledger.calls.borrow()[0].timestamp, original);
+        assert_eq!(ledger.calls.borrow()[1].timestamp, original);
+
+        let block = ledger.apply(1);
+        let minted = ProcessOutcome::Minted { block, drops };
+        if retry_already_credited {
+            ledger.reply(1, Ok(block));
+            assert_eq!(
+                retry.as_mut().poll(&mut cx),
+                Poll::Ready(Ok(minted.clone()))
+            );
+        }
+
+        ledger.reply(0, Err(LedgerError::TimestampOutOfWindow));
+        let result = first.as_mut().poll(&mut cx);
+        assert!(
+            state::get_quarantine(&txh).is_none(),
+            "obsolete expiry created a recoverable quarantine: {result:?}"
+        );
+        assert_eq!(state::runtime().minted_in_window, drops);
+        if retry_already_credited {
+            assert_eq!(result, Poll::Ready(Ok(minted.clone())));
+        } else {
+            assert_eq!(result, Poll::Ready(Ok(ProcessOutcome::Pending)));
+            assert_eq!(
+                state::get_deposit(&txh),
+                Some(SeenState::Pending {
+                    since_nanos: reclaimed,
+                    created_at_time: original,
+                })
+            );
+            assert_eq!(state::event_count(), 0);
+            ledger.reply(1, Ok(block));
+            assert_eq!(
+                retry.as_mut().poll(&mut cx),
+                Poll::Ready(Ok(minted.clone()))
+            );
+        }
+        assert_eq!(
+            state::get_deposit(&txh),
+            Some(SeenState::Minted { block, drops, tag })
+        );
+        assert_eq!(state::tallies().quarantined, 0);
+        assert_eq!(state::tallies().derived_supply(), drops);
+        assert_eq!(state::event_count(), 1);
+        assert_eq!(ledger.inner.supply(), drops);
+    }
+
+    #[test]
+    fn driver_late_timestamp_expiry_preserves_newer_mint() {
+        check_late_timestamp_expiry(true);
+    }
+
+    #[test]
+    fn driver_late_timestamp_expiry_preserves_newer_pending_claim() {
+        check_late_timestamp_expiry(false);
+    }
+
+    #[test]
+    fn driver_reclaimed_timestamp_expiry_keeps_prior_mint_uncertain() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        state::reset_for_test();
+        let (_, tag) = register(49);
+        let hash = hash64(13);
+        let txh = TxHash::normalized(&hash);
+        let cfg = test_cfg();
+        let ledger = DeferredMintLedger::default();
+        let drops = 2_000_000;
+        let rippled = FakeRippled::with_deposit_tx(vtx(
+            DeliveredAmount::Drops(drops),
+            Some(tag),
+            Some(CUSTODY),
+            "Payment",
+            true,
+        ));
+        let original = 1_000;
+        let reclaimed = original + CLAIM_STALE_NANOS + 1;
+        let mut first = std::pin::pin!(process_notify(
+            &rippled, &ledger, &hash, original, CUSTODY, &cfg
+        ));
+        let mut retry = std::pin::pin!(process_notify(
+            &rippled, &ledger, &hash, reclaimed, CUSTODY, &cfg
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        ledger.apply(0);
+        ledger.reply(
+            0,
+            Err(LedgerError::Call("simulated lost mint reply".into())),
+        );
+        assert!(matches!(first.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+        assert!(retry.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(ledger.calls.borrow()[0].timestamp, original);
+        assert_eq!(ledger.calls.borrow()[1].timestamp, original);
+
+        ledger.reply(1, Err(LedgerError::TimestampOutOfWindow));
+        let result = retry.as_mut().poll(&mut cx);
+        assert!(
+            state::get_quarantine(&txh).is_none(),
+            "expiry of a retry created a recoverable quarantine: {result:?}"
+        );
+        assert!(
+            matches!(result, Poll::Ready(Err(message)) if message.contains("prior mint unresolved"))
+        );
+        assert_eq!(
+            state::get_deposit(&txh),
+            Some(SeenState::Pending {
+                since_nanos: reclaimed,
+                created_at_time: original,
+            })
+        );
+        assert_eq!(state::tallies().quarantined, 0);
+        assert_eq!(state::event_count(), 0);
+        assert_eq!(ledger.inner.supply(), drops);
+        assert_eq!(state::runtime().minted_in_window, 0);
     }
 
     #[test]

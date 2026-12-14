@@ -52,9 +52,9 @@ export function Rail(props: RailProps) {
     <div className="rail">
       <div className="rail-track">
         <Node spec={src} on={stage >= 1} />
-        <Seg active={stage === 1} done={stage >= 2} />
+        <Seg active={status === "flight" && stage === 1} done={stage >= 2} />
         <Node spec={custodyNode} on={stage >= 2} />
-        <Seg active={stage === 2} done={stage >= 3} />
+        <Seg active={status === "flight" && stage === 2} done={stage >= 3} />
         <Node spec={dst} on={stage >= 3} />
       </div>
       <div className="rail-status">

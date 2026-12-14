@@ -24,7 +24,7 @@ pub fn is_backed(custody_balance: Drops, operator_capital: Drops, total_supply: 
 }
 
 /// A reconciliation snapshot, taken at one validated ledger index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(candid::CandidType, candid::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReconcileSnapshot {
     /// Custody XRP balance (drops) read from rippled at `ledger_index`.
     pub custody_balance: Drops,
@@ -45,7 +45,7 @@ pub struct ReconcileSnapshot {
 }
 
 /// The outcome of a reconcile cycle.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(candid::CandidType, candid::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum ReconcileVerdict {
     /// Everything balances within tolerance.
     Ok,

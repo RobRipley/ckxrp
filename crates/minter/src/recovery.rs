@@ -13,10 +13,15 @@
 //!    out-of-band first (the on-chain code enforces governance-only + cap +
 //!    consumable-once; the cryptographic sender↔principal binding is a documented
 //!    governance procedure, hardened on-chain in Phase 2). See the threat model.
+//!
+//! The stored `resolved` flag also acts as the durable claim. It can be true
+//! while an action is in progress or its outcome is unknown. Treat the flag as
+//! a bar on further recovery, and use ledger or withdrawal evidence to establish
+//! settlement.
 
 use candid::{CandidType, Deserialize, Principal};
 
-use crate::clients::LedgerClient;
+use crate::clients::{LedgerClient, LedgerError};
 use crate::state::events::Event;
 use crate::state::{self, Config, WithdrawalKind, WithdrawalRecord, WithdrawalState};
 use crate::types::{StorableAccount, TxHash};
@@ -56,7 +61,7 @@ pub async fn recover_quarantine(
     let h = TxHash::normalized(&tx_hash);
     let rec = state::get_quarantine(&h).ok_or("no quarantine record for that tx hash")?;
     if rec.resolved {
-        return Err("quarantine already resolved or recovery in progress".to_string());
+        return Err("quarantine recovery is claimed or resolved; check settlement evidence".into());
     }
 
     match action {
@@ -91,9 +96,16 @@ pub async fn recover_quarantine(
                         rec.drops
                     ))
                 }
-                Err(e) => {
-                    // Re-open so governance can retry/attribute again (no mint happened
-                    // — or it deduped; either way the record is releasable).
+                Err(LedgerError::Call(error)) => {
+                    // The mint may have applied. Keep the claim against both
+                    // recovery actions and wait for independent ledger evidence.
+                    // The success event and accounting update require a known result.
+                    Err(format!(
+                        "attribute mint outcome unknown; quarantine held for ledger reconciliation: {error}"
+                    ))
+                }
+                Err(e @ (LedgerError::Transfer(_) | LedgerError::TimestampOutOfWindow)) => {
+                    // A definite ledger rejection permits a later recovery action.
                     state::reopen_quarantine(&h);
                     Err(format!("attribute mint failed: {e:?}"))
                 }
@@ -183,6 +195,121 @@ mod tests {
 
     const HASH: &str = "AA11";
     const SOURCE: &str = "rUn84CUYbNjRoTQ6mSW7BVJPSVJNLb1QLo";
+
+    #[derive(Default)]
+    struct LostMintReplyLedger {
+        // Include timestamp and recipient so fixture deduplication cannot hide
+        // a retry made with changed transfer arguments.
+        applied: std::cell::RefCell<Vec<(StorableAccount, u128, Vec<u8>, u64)>>,
+        calls: std::cell::Cell<u64>,
+    }
+
+    impl LedgerClient for LostMintReplyLedger {
+        async fn mint(
+            &self,
+            to: StorableAccount,
+            drops: u128,
+            memo: Vec<u8>,
+            created_at_time: u64,
+        ) -> Result<u64, LedgerError> {
+            self.calls.set(self.calls.get() + 1);
+            let transfer = (to, drops, memo, created_at_time);
+            let mut applied = self.applied.borrow_mut();
+            if let Some(index) = applied.iter().position(|entry| entry == &transfer) {
+                return Ok(index as u64);
+            }
+            applied.push(transfer);
+            if applied.len() == 1 {
+                return Err(LedgerError::Call("simulated lost reply".into()));
+            }
+            Ok((applied.len() - 1) as u64)
+        }
+
+        async fn burn_from(
+            &self,
+            _: StorableAccount,
+            _: u128,
+            _: Vec<u8>,
+            _: u64,
+        ) -> Result<u64, LedgerError> {
+            unreachable!("this fixture only mints")
+        }
+
+        async fn total_supply(&self) -> Result<u128, LedgerError> {
+            Ok(self.applied.borrow().iter().map(|entry| entry.1).sum())
+        }
+    }
+
+    fn assert_lost_attribute_reply_holds_recovery(retry: RecoveryAction) {
+        const DROPS: u128 = 2_000_000;
+        state::reset_for_test();
+        quarantine(HASH, DROPS, Some(SOURCE));
+        state::append_event(Event::Quarantined {
+            tx_hash: HASH.into(),
+            drops: DROPS,
+            reason: "fixture quarantine".into(),
+        });
+        let ledger = LostMintReplyLedger::default();
+        let cfg = Config::default();
+        let minter = Principal::from_slice(&[1; 12]);
+        let attempt = |action, now| {
+            block_on(recover_quarantine(
+                &ledger,
+                &cfg,
+                minter,
+                HASH.into(),
+                action,
+                now,
+            ))
+        };
+        let first = attempt(
+            RecoveryAction::AttributeAndMint {
+                owner: Principal::from_slice(&[4; 12]),
+                subaccount: None,
+            },
+            1_000,
+        );
+        assert!(first.is_err());
+        assert_eq!(block_on(ledger.total_supply()), Ok(DROPS));
+        assert_eq!(state::event_count(), 1, "no attribution success event");
+
+        let retry = attempt(retry, 2_000);
+        assert!(retry.is_err(), "retry proceeded: {retry:?}");
+        assert_eq!(ledger.calls.get(), 1, "recovery must not mint again");
+        assert_eq!(block_on(ledger.total_supply()), Ok(DROPS));
+        assert!(
+            state::first_burned_withdrawal().is_none(),
+            "refund must not be enqueued"
+        );
+        assert!(
+            state::get_quarantine(&TxHash::normalized(HASH))
+                .unwrap()
+                .resolved
+        );
+        assert_eq!(
+            state::event_count(),
+            1,
+            "no attribution or refund success event"
+        );
+        assert_eq!(state::tallies().quarantined, DROPS);
+        assert_eq!(state::tallies().derived_supply(), 0);
+        assert!(first
+            .unwrap_err()
+            .contains("attribute mint outcome unknown"));
+    }
+
+    #[test]
+    fn lost_attribute_reply_blocks_reattribution() {
+        assert_lost_attribute_reply_holds_recovery(RecoveryAction::AttributeAndMint {
+            owner: Principal::from_slice(&[4; 12]),
+            subaccount: None,
+        });
+    }
+
+    #[test]
+    fn lost_attribute_reply_blocks_refund_to_source() {
+        assert_lost_attribute_reply_holds_recovery(RecoveryAction::RefundToSource);
+    }
 
     #[test]
     fn attribute_mints_capped_and_consumes_once() {
@@ -277,10 +404,9 @@ mod tests {
     }
 
     #[test]
-    fn attribute_claims_before_mint_and_reopens_on_failure() {
+    fn attribute_claims_before_mint_and_reopens_on_definite_transfer_rejection() {
         // Review fix (critical): the consumable-once claim is taken BEFORE the mint
-        // await. On mint failure the record is re-opened so governance can retry —
-        // and no ckXRP was minted.
+        // await. The ledger explicitly rejects this transfer, allowing a retry.
         state::reset_for_test();
         quarantine(HASH, 2_000_000, Some(SOURCE));
         let ledger = FakeLedger::default();
@@ -320,6 +446,47 @@ mod tests {
         ))
         .is_ok());
         assert_eq!(ledger.supply(), 2_000_000);
+    }
+
+    #[test]
+    fn definite_timestamp_rejection_leaves_refund_available() {
+        state::reset_for_test();
+        quarantine(HASH, 2_000_000, Some(SOURCE));
+        let ledger = FakeLedger::default();
+        ledger.reject_mints_too_old();
+        let cfg = Config::default();
+        let minter = Principal::from_slice(&[1; 12]);
+
+        let result = block_on(recover_quarantine(
+            &ledger,
+            &cfg,
+            minter,
+            HASH.into(),
+            RecoveryAction::AttributeAndMint {
+                owner: Principal::from_slice(&[4; 12]),
+                subaccount: None,
+            },
+            1_000,
+        ));
+        assert!(result.unwrap_err().contains("TimestampOutOfWindow"));
+        assert!(
+            !state::get_quarantine(&TxHash::normalized(HASH))
+                .unwrap()
+                .resolved
+        );
+        assert_eq!(state::event_count(), 0);
+
+        assert!(block_on(recover_quarantine(
+            &ledger,
+            &cfg,
+            minter,
+            HASH.into(),
+            RecoveryAction::RefundToSource,
+            2_000,
+        ))
+        .is_ok());
+        assert!(state::first_burned_withdrawal().is_some());
+        assert_eq!(ledger.supply(), 0);
     }
 
     #[test]

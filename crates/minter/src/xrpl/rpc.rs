@@ -37,6 +37,9 @@ use serde_json::{json, Value};
 
 use super::config::xrp_schnorr_key_name;
 
+#[cfg(feature = "independent-verification")]
+pub(crate) mod independent_deposit;
+
 const MAINNET_URL: &str = "https://xrplcluster.com/";
 const TESTNET_URL: &str = "https://s.altnet.rippletest.net:51234/";
 
@@ -51,14 +54,14 @@ pub const MAX_SUBMIT_BYTES: u64 = 8_192;
 /// well within it.
 pub const MAX_TX_BYTES: u64 = 65_536;
 
-pub const READ_CYCLES: u128 = 2_000_000_000;
+pub(crate) const READ_CYCLES: u128 = 2_000_000_000;
 pub const TX_CYCLES: u128 = 6_000_000_000;
 pub const SUBMIT_CYCLES: u128 = 4_000_000_000;
 
 /// How many times a consensus-relative READ is re-issued on the transient
 /// consensus-miss class before giving up. Reads are idempotent, so retrying is
 /// safe; a validated ledger usually stabilises within a couple of rounds.
-const READ_RETRIES: u8 = 3;
+pub(crate) const READ_RETRIES: u8 = 3;
 
 /// Parsed `account_info` result. `exists=false` for `actNotFound` (an unfunded
 /// account); `ledger_index` is still returned so a withdrawal can set
@@ -279,6 +282,11 @@ pub fn transform_submit(args: TransformArgs) -> HttpResponse {
 }
 
 pub fn transform_tx(args: TransformArgs) -> HttpResponse {
+    #[cfg(feature = "independent-verification")]
+    if args.context == independent_deposit::TRANSFORM_CONTEXT {
+        return independent_deposit::transform(args);
+    }
+
     let reduced = match serde_json::from_slice::<Value>(&args.response.body) {
         Ok(v) => {
             let r = v.get("result");
@@ -496,7 +504,10 @@ fn is_transient(code: RejectionCode, msg: &str) -> bool {
 
 /// Issue a consensus-relative READ, re-issuing on the transient consensus-miss
 /// class up to `READ_RETRIES` times. Returns the (already-transformed) body.
-async fn outcall_read(req: CanisterHttpRequestArgument, cycles: u128) -> Result<Vec<u8>, String> {
+pub(crate) async fn outcall_read(
+    req: CanisterHttpRequestArgument,
+    cycles: u128,
+) -> Result<Vec<u8>, String> {
     let mut last = String::new();
     for attempt in 0..READ_RETRIES {
         match http_request(req.clone(), cycles).await {
@@ -554,9 +565,24 @@ pub async fn fetch_tx_status(tx_hash: &str) -> Result<XrpTxStatus, String> {
 }
 
 /// Look up a DEPOSIT transaction for verification (reads delivered_amount).
+#[cfg(not(feature = "independent-verification"))]
 pub async fn fetch_deposit_tx(tx_hash: &str) -> Result<XrpTxOutcome, String> {
     let body = outcall_read(tx_request(&xrp_schnorr_key_name(), tx_hash), TX_CYCLES).await?;
     parse_deposit_tx(&body)
+}
+
+/// Require two independent, validated observations of the same deposit.
+#[cfg(feature = "independent-verification")]
+pub async fn fetch_deposit_tx(tx_hash: &str) -> Result<XrpTxOutcome, String> {
+    Ok(independent_deposit::fetch(tx_hash, |url| {
+        let mut request = tx_request(&xrp_schnorr_key_name(), tx_hash);
+        request.url = url.into();
+        if let Some(transform) = request.transform.as_mut() {
+            transform.context = independent_deposit::TRANSFORM_CONTEXT.to_vec();
+        }
+        outcall_read(request, TX_CYCLES)
+    })
+    .await)
 }
 
 #[cfg(test)]

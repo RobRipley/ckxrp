@@ -15,10 +15,11 @@ use ic_stable_structures::storable::{Bound, Storable};
 use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap, StableCell, StableLog};
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use self::events::{Event, SupplyTally};
 use self::registry::Registry;
-use crate::types::{Drops, TxHash};
+use crate::types::{Drops, StorableAccount, TxHash};
 
 /// Concrete memory backing every stable structure.
 pub type Memory = VirtualMemory<DefaultMemoryImpl>;
@@ -35,6 +36,7 @@ const MEM_QUARANTINE: MemoryId = MemoryId::new(7);
 const MEM_WITHDRAWALS: MemoryId = MemoryId::new(8);
 const MEM_RUNTIME: MemoryId = MemoryId::new(9);
 const MEM_TALLIES: MemoryId = MemoryId::new(10);
+const MEM_DEPOSIT_MINT_PHASE: MemoryId = MemoryId::new(11);
 
 /// Minter configuration, set once at `#[init]` and adjustable by governance.
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq)]
@@ -195,6 +197,40 @@ impl Storable for SeenState {
     };
 }
 
+/// The exact ledger request authorized for a deposit whose mint reply may be lost.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DepositMintIntent {
+    pub ledger_id: Principal,
+    pub account: StorableAccount,
+    pub drops: Drops,
+    pub memo: Vec<u8>,
+    pub created_at_time: u64,
+    pub tag: u32,
+}
+
+/// Durable progress kept separately so the existing `SeenState` encoding remains
+/// readable across upgrades.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DepositMintPhase {
+    /// Verification began, but no ledger mint request has been dispatched.
+    Verifying,
+    /// The first ledger request is fixed. Every retry must replay it exactly.
+    Bound(DepositMintIntent),
+}
+
+impl Storable for DepositMintPhase {
+    fn to_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(Encode!(self).expect("encode DepositMintPhase"))
+    }
+    fn from_bytes(bytes: Cow<[u8]>) -> Self {
+        Decode!(&bytes, Self).expect("decode DepositMintPhase")
+    }
+    const BOUND: Bound = Bound::Bounded {
+        max_size: 512,
+        is_fixed_size: false,
+    };
+}
+
 /// Result of the synchronous seen-set claim (compare-and-set, no await within).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClaimResult {
@@ -202,6 +238,9 @@ pub enum ClaimResult {
     Claimed { created_at_time: u64 },
     /// A fresh claim is in progress by another call — return Pending, don't verify.
     InProgress,
+    /// An older `Pending` record has no phase marker, so a prior mint cannot be
+    /// excluded. It must be reconciled rather than retried automatically.
+    LegacyUnresolved,
     /// Already terminal — return this outcome idempotently.
     AlreadyDone(SeenState),
 }
@@ -343,6 +382,11 @@ thread_local! {
         StableBTreeMap::init(MEMORY_MANAGER.with(|m| m.borrow().get(MEM_SEEN))),
     );
 
+    static DEPOSIT_MINT_PHASE: RefCell<StableBTreeMap<TxHash, DepositMintPhase, Memory>> =
+        RefCell::new(StableBTreeMap::init(
+            MEMORY_MANAGER.with(|m| m.borrow().get(MEM_DEPOSIT_MINT_PHASE)),
+        ));
+
     static QUARANTINE: RefCell<StableBTreeMap<TxHash, QuarantineRecord, Memory>> = RefCell::new(
         StableBTreeMap::init(MEMORY_MANAGER.with(|m| m.borrow().get(MEM_QUARANTINE))),
     );
@@ -481,6 +525,9 @@ pub fn claim_deposit(hash: &TxHash, now_nanos: u64, stale_nanos: u64) -> ClaimRe
                 created_at_time,
             }) => {
                 if now_nanos.saturating_sub(since_nanos) >= stale_nanos {
+                    if DEPOSIT_MINT_PHASE.with(|p| p.borrow().get(hash)).is_none() {
+                        return ClaimResult::LegacyUnresolved;
+                    }
                     map.insert(
                         hash.clone(),
                         SeenState::Pending {
@@ -502,6 +549,10 @@ pub fn claim_deposit(hash: &TxHash, now_nanos: u64, stale_nanos: u64) -> ClaimRe
                         created_at_time: now_nanos,
                     },
                 );
+                DEPOSIT_MINT_PHASE.with(|p| {
+                    p.borrow_mut()
+                        .insert(hash.clone(), DepositMintPhase::Verifying);
+                });
                 ClaimResult::Claimed {
                     created_at_time: now_nanos,
                 }
@@ -515,6 +566,9 @@ pub fn finish_deposit(hash: &TxHash, state: SeenState) {
     SEEN.with(|s| {
         s.borrow_mut().insert(hash.clone(), state);
     });
+    DEPOSIT_MINT_PHASE.with(|p| {
+        p.borrow_mut().remove(hash);
+    });
 }
 
 /// Drop a claim so a later notify re-verifies (used when the tx isn't validated).
@@ -522,10 +576,33 @@ pub fn release_deposit(hash: &TxHash) {
     SEEN.with(|s| {
         s.borrow_mut().remove(hash);
     });
+    DEPOSIT_MINT_PHASE.with(|p| {
+        p.borrow_mut().remove(hash);
+    });
 }
 
 pub fn get_deposit(hash: &TxHash) -> Option<SeenState> {
     SEEN.with(|s| s.borrow().get(hash))
+}
+
+pub(crate) fn get_deposit_mint_phase(hash: &TxHash) -> Option<DepositMintPhase> {
+    DEPOSIT_MINT_PHASE.with(|p| p.borrow().get(hash))
+}
+
+/// Fix the exact first mint request before its await. Returns false if the claim
+/// has no live verification phase or was already bound to different inputs.
+pub(crate) fn bind_deposit_mint(hash: &TxHash, intent: DepositMintIntent) -> bool {
+    DEPOSIT_MINT_PHASE.with(|p| {
+        let mut phases = p.borrow_mut();
+        match phases.get(hash) {
+            Some(DepositMintPhase::Verifying) => {
+                phases.insert(hash.clone(), DepositMintPhase::Bound(intent));
+                true
+            }
+            Some(DepositMintPhase::Bound(current)) => current == intent,
+            None => false,
+        }
+    })
 }
 
 // ─── Quarantine ──────────────────────────────────────────────────────────────
@@ -578,11 +655,26 @@ pub fn reopen_quarantine(hash: &TxHash) {
 
 // ─── Rolling mint-cap window (Phase-1 risk control) ──────────────────────────
 
-/// Atomically reserve `drops` against the rolling window BEFORE the mint await
-/// (so concurrent in-flight mints cannot collectively exceed the cap — the
-/// read-check-then-record-after-await TOCTOU the review flagged). Resets the
-/// window if expired. Returns false (reserving nothing) if it would exceed `max`.
-pub fn try_reserve_window(now_nanos: u64, drops: Drops, window_secs: u64, max: Drops) -> bool {
+pub struct MintWindowReservation {
+    window: Rc<()>,
+    drops: Drops,
+}
+
+thread_local! {
+    // Reservations live in pending calls. Use an in-memory identity because
+    // delayed verification replies can reuse a prior window's start timestamp.
+    // The accounting counters themselves remain in stable Runtime state.
+    static MINT_WINDOW: RefCell<Rc<()>> = RefCell::new(Rc::new(()));
+}
+
+/// Reserve `drops` before the mint await. Return `None` without making a
+/// reservation if the amount would exceed the window cap.
+pub fn try_reserve_window(
+    now_nanos: u64,
+    drops: Drops,
+    window_secs: u64,
+    max: Drops,
+) -> Option<MintWindowReservation> {
     let mut rt = runtime();
     let window_nanos = window_secs.saturating_mul(1_000_000_000);
     let in_window = if now_nanos.saturating_sub(rt.mint_window_start_nanos) >= window_nanos {
@@ -591,22 +683,25 @@ pub fn try_reserve_window(now_nanos: u64, drops: Drops, window_secs: u64, max: D
         rt.minted_in_window
     };
     if in_window.saturating_add(drops) > max {
-        return false;
+        return None;
     }
     if in_window == 0 {
         rt.mint_window_start_nanos = now_nanos;
-        rt.minted_in_window = drops;
-    } else {
-        rt.minted_in_window = in_window.saturating_add(drops);
+        MINT_WINDOW.with_borrow_mut(|window| *window = Rc::new(()));
     }
+    rt.minted_in_window = in_window.saturating_add(drops);
     set_runtime(rt);
-    true
+    let window = MINT_WINDOW.with_borrow(Rc::clone);
+    Some(MintWindowReservation { window, drops })
 }
 
-/// Release a window reservation (a redundant concurrent attempt, or a failed mint).
-pub fn release_window(drops: Drops) {
+/// Release a failed or redundant mint's reservation if its window is still current.
+pub fn release_window(reservation: MintWindowReservation) {
+    if !MINT_WINDOW.with_borrow(|window| Rc::ptr_eq(window, &reservation.window)) {
+        return;
+    }
     let mut rt = runtime();
-    rt.minted_in_window = rt.minted_in_window.saturating_sub(drops);
+    rt.minted_in_window = rt.minted_in_window.saturating_sub(reservation.drops);
     set_runtime(rt);
 }
 
@@ -620,6 +715,9 @@ pub fn finish_deposit_if_pending(hash: &TxHash, new_state: SeenState) -> bool {
         match map.get(hash) {
             Some(SeenState::Pending { .. }) => {
                 map.insert(hash.clone(), new_state);
+                DEPOSIT_MINT_PHASE.with(|p| {
+                    p.borrow_mut().remove(hash);
+                });
                 true
             }
             _ => false,
@@ -918,6 +1016,13 @@ pub fn reset_for_test() {
             m.remove(&k);
         }
     });
+    DEPOSIT_MINT_PHASE.with(|p| {
+        let keys: Vec<TxHash> = p.borrow().iter().map(|(k, _)| k).collect();
+        let mut m = p.borrow_mut();
+        for k in keys {
+            m.remove(&k);
+        }
+    });
     QUARANTINE.with(|q| {
         let keys: Vec<TxHash> = q.borrow().iter().map(|(k, _)| k).collect();
         let mut m = q.borrow_mut();
@@ -958,5 +1063,76 @@ mod tests {
         let cfg = Config::default();
         assert!(cfg.to_bytes().len() <= 1024);
         assert_eq!(Config::from_bytes(cfg.to_bytes()), cfg);
+    }
+
+    #[test]
+    fn deposit_mint_phase_round_trips_within_stable_bound() {
+        let phase = DepositMintPhase::Bound(DepositMintIntent {
+            ledger_id: Principal::from_slice(&[7; 29]),
+            account: StorableAccount::new(
+                Principal::from_slice(&[8; 29]),
+                Some([9; 32]),
+            ),
+            drops: Drops::MAX,
+            memo: vec![10; 32],
+            created_at_time: u64::MAX,
+            tag: u32::MAX,
+        });
+        let bytes = phase.to_bytes();
+
+        assert!(
+            bytes.len() <= 512,
+            "encoded mint phase was {} bytes",
+            bytes.len()
+        );
+        assert_eq!(DepositMintPhase::from_bytes(bytes), phase);
+    }
+
+    #[test]
+    fn mint_window_late_release_keeps_new_reservations_charged() {
+        reset_for_test();
+        let start = 100;
+        let next = start + 1_000_000_000;
+        let expired = try_reserve_window(start, 60, 1, 100).unwrap();
+        let current = try_reserve_window(next, 90, 1, 100).unwrap();
+
+        release_window(expired);
+        assert_eq!(runtime().minted_in_window, 90);
+        assert!(try_reserve_window(next, 11, 1, 100).is_none());
+        release_window(current);
+        assert_eq!(runtime().minted_in_window, 0);
+    }
+
+    #[test]
+    fn mint_window_same_window_release_restores_only_its_allowance() {
+        reset_for_test();
+        let first = try_reserve_window(100, 60, 1, 100).unwrap();
+        let _second = try_reserve_window(101, 40, 1, 100).unwrap();
+        assert!(try_reserve_window(102, 1, 1, 100).is_none());
+        release_window(first);
+
+        assert_eq!(runtime().minted_in_window, 40);
+        assert_eq!(runtime().mint_window_start_nanos, 100);
+        assert!(try_reserve_window(103, 61, 1, 100).is_none());
+        assert!(try_reserve_window(103, 60, 1, 100).is_some());
+        assert_eq!(runtime().minted_in_window, 100);
+    }
+
+    #[test]
+    fn mint_window_identity_survives_reuse_of_a_start_timestamp() {
+        reset_for_test();
+        let start = 100;
+        let expired = try_reserve_window(start, 60, 1, 100).unwrap();
+        let newer = try_reserve_window(start + 1_000_000_000, 50, 1, 100).unwrap();
+        release_window(newer);
+
+        // A delayed verification can be admitted using the same notify time
+        // as the first window, after the intermediate window has emptied.
+        let current = try_reserve_window(start, 90, 1, 100).unwrap();
+        assert_eq!(runtime().mint_window_start_nanos, start);
+        release_window(expired);
+        assert_eq!(runtime().minted_in_window, 90);
+        release_window(current);
+        assert_eq!(runtime().minted_in_window, 0);
     }
 }

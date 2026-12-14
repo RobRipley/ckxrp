@@ -1,0 +1,21 @@
+[package]
+name = "ckxrp-pocketic"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+independent-acceptance = []
+mint-reply-acceptance = []
+
+[dev-dependencies]
+candid = "=0.10.29"
+hex = "0.4"
+icrc-ledger-types = "=0.1.13"
+pocket-ic = "=9.0.2"
+ring = "=0.17.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+xrpl-core = { path = "../../crates/xrpl-core" }

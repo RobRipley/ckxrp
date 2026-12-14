@@ -1,0 +1,346 @@
+{
+  "finished_utc": "2026-12-13T21:45:05+00:00",
+  "ledger_headers": [
+    {
+      "completed_utc": "2026-12-13T21:45:05+00:00",
+      "content_type": "application/json; charset=UTF-8",
+      "curl_exit": 0,
+      "edge_headers": {
+        "server": "xrpld-json-rpc/xrpld-3.5.0-rc6"
+      },
+      "http_status": "200",
+      "http_version": "1.1",
+      "ledger": {
+        "close_time_human": "2026-Dec-13 21:45:01.000000000 UTC",
+        "inner_hash": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7",
+        "inner_index": "466203",
+        "outer_hash": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7",
+        "outer_index": 466203,
+        "parent_hash": "DA505FF371687C07BA1A1BD00792316E501B0FA31082878932B3D916B94E1D7A",
+        "validated": true
+      },
+      "operator": "Ripple",
+      "remote_ip": "44.231.75.19",
+      "request": {
+        "method": "ledger",
+        "params": [
+          {
+            "expand": false,
+            "ledger_index": 466203,
+            "transactions": false
+          }
+        ]
+      },
+      "request_utc": "2026-12-13T21:45:05+00:00",
+      "response_bytes": "759",
+      "result_status": "success",
+      "tls_verify_result": "0",
+      "top_level_keys": [
+        "result"
+      ],
+      "url": "https://s.altnet.rippletest.net:51234/",
+      "validated_hash_at_requested_index": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7"
+    },
+    {
+      "completed_utc": "2026-12-13T21:45:05+00:00",
+      "content_type": "application/json; charset=UTF-8",
+      "curl_exit": 0,
+      "edge_headers": {
+        "server": "edge-gateway-prod"
+      },
+      "http_status": "200",
+      "http_version": "2",
+      "ledger": {
+        "close_time_human": "2026-Dec-13 21:45:01.000000000 UTC",
+        "inner_hash": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7",
+        "inner_index": "466203",
+        "outer_hash": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7",
+        "outer_index": 466203,
+        "parent_hash": "DA505FF371687C07BA1A1BD00792316E501B0FA31082878932B3D916B94E1D7A",
+        "validated": true
+      },
+      "operator": "Honeycluster",
+      "remote_ip": "51.81.81.218",
+      "request": {
+        "method": "ledger",
+        "params": [
+          {
+            "expand": false,
+            "ledger_index": 466203,
+            "transactions": false
+          }
+        ]
+      },
+      "request_utc": "2026-12-13T21:45:05+00:00",
+      "response_bytes": "759",
+      "result_status": "success",
+      "tls_verify_result": "0",
+      "top_level_keys": [
+        "result"
+      ],
+      "url": "https://testnet.honeycluster.io/",
+      "validated_hash_at_requested_index": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7"
+    },
+    {
+      "completed_utc": "2026-12-13T21:45:05+00:00",
+      "content_type": "application/json; charset=UTF-8",
+      "curl_exit": 0,
+      "edge_headers": {
+        "server": "cloudflare"
+      },
+      "http_status": "200",
+      "http_version": "2",
+      "ledger": {
+        "close_time_human": "2026-Dec-13 21:45:01.000000000 UTC",
+        "inner_hash": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7",
+        "inner_index": "466203",
+        "outer_hash": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7",
+        "outer_index": 466203,
+        "parent_hash": "DA505FF371687C07BA1A1BD00792316E501B0FA31082878932B3D916B94E1D7A",
+        "validated": true
+      },
+      "operator": "XRPL Labs",
+      "remote_ip": "104.26.3.156",
+      "request": {
+        "method": "ledger",
+        "params": [
+          {
+            "expand": false,
+            "ledger_index": 466203,
+            "transactions": false
+          }
+        ]
+      },
+      "request_utc": "2026-12-13T21:45:05+00:00",
+      "response_bytes": "759",
+      "result_status": "success",
+      "tls_verify_result": "0",
+      "top_level_keys": [
+        "result"
+      ],
+      "url": "https://testnet.xrpl-labs.com/",
+      "validated_hash_at_requested_index": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7"
+    },
+    {
+      "completed_utc": "2026-12-13T21:45:05+00:00",
+      "content_type": "application/json",
+      "curl_exit": 0,
+      "edge_headers": {
+        "via": "1.1 google"
+      },
+      "http_status": "200",
+      "http_version": "2",
+      "ledger": {
+        "close_time_human": "2026-Dec-13 21:45:01.000000000 UTC",
+        "inner_hash": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7",
+        "inner_index": "466203",
+        "outer_hash": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7",
+        "outer_index": 466203,
+        "parent_hash": "DA505FF371687C07BA1A1BD00792316E501B0FA31082878932B3D916B94E1D7A",
+        "validated": true
+      },
+      "operator": "Tatum",
+      "remote_ip": "34.160.43.88",
+      "request": {
+        "method": "ledger",
+        "params": [
+          {
+            "expand": false,
+            "ledger_index": 466203,
+            "transactions": false
+          }
+        ]
+      },
+      "request_utc": "2026-12-13T21:45:05+00:00",
+      "response_bytes": "759",
+      "result_status": "success",
+      "tls_verify_result": "0",
+      "top_level_keys": [
+        "result"
+      ],
+      "url": "https://ripple-testnet.gateway.tatum.io",
+      "validated_hash_at_requested_index": "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7"
+    }
+  ],
+  "proxy_environment_present": false,
+  "requested_overlapping_index": 466203,
+  "server_info": [
+    {
+      "completed_utc": "2026-12-13T21:45:04+00:00",
+      "content_type": "application/json; charset=UTF-8",
+      "curl_exit": 0,
+      "edge_headers": {
+        "server": "xrpld-json-rpc/xrpld-3.5.0-rc6"
+      },
+      "http_status": "200",
+      "http_version": "1.1",
+      "info": {
+        "build_version": "3.5.0-rc6",
+        "complete_ledgers": "16111-466204",
+        "hostid": "CURD",
+        "network_id": 1,
+        "pubkey_node": "n9K8mtp6bVXSamRmLw3US2mWKBc88Q1xfxu22Ltvt2hGSjGStcZ9",
+        "server_state": "full",
+        "validated_ledger": {
+          "age": 1,
+          "base_fee_xrp": 1e-05,
+          "hash": "7375B446A9CF6070531E4CFDEF0F50EBCDBC60487EDCAC5801498F96C45ABF75",
+          "reserve_base_xrp": 1,
+          "reserve_inc_xrp": 0.2,
+          "seq": 466204
+        }
+      },
+      "operator": "Ripple",
+      "remote_ip": "54.200.63.177",
+      "request": {
+        "method": "server_info",
+        "params": [
+          {}
+        ]
+      },
+      "request_utc": "2026-12-13T21:45:04+00:00",
+      "response_bytes": "1130",
+      "result_status": "success",
+      "tls_verify_result": "0",
+      "top_level_keys": [
+        "result"
+      ],
+      "url": "https://s.altnet.rippletest.net:51234/"
+    },
+    {
+      "completed_utc": "2026-12-13T21:45:04+00:00",
+      "content_type": "application/json; charset=UTF-8",
+      "curl_exit": 0,
+      "edge_headers": {
+        "server": "edge-gateway-prod"
+      },
+      "http_status": "200",
+      "http_version": "2",
+      "info": {
+        "build_version": "3.5.0-rc1",
+        "complete_ledgers": "32570-466204",
+        "hostid": "abby",
+        "network_id": 1,
+        "pubkey_node": "n9JiNi46Q52vRbMDUGjL4CuV3AVkJzNH2eDD9Nd1cEfNtSD2BEhW",
+        "server_state": "full",
+        "validated_ledger": {
+          "age": 2,
+          "base_fee_xrp": 1e-05,
+          "hash": "7375B446A9CF6070531E4CFDEF0F50EBCDBC60487EDCAC5801498F96C45ABF75",
+          "reserve_base_xrp": 1,
+          "reserve_inc_xrp": 0.2,
+          "seq": 466204
+        }
+      },
+      "operator": "Honeycluster",
+      "remote_ip": "51.81.81.218",
+      "request": {
+        "method": "server_info",
+        "params": [
+          {}
+        ]
+      },
+      "request_utc": "2026-12-13T21:45:04+00:00",
+      "response_bytes": "2020",
+      "result_status": "success",
+      "tls_verify_result": "0",
+      "top_level_keys": [
+        "result"
+      ],
+      "url": "https://testnet.honeycluster.io/"
+    },
+    {
+      "completed_utc": "2026-12-13T21:45:05+00:00",
+      "content_type": "application/json; charset=UTF-8",
+      "curl_exit": 0,
+      "edge_headers": {
+        "server": "cloudflare"
+      },
+      "http_status": "200",
+      "http_version": "2",
+      "info": {
+        "build_version": "3.5.0",
+        "complete_ledgers": "464454-466204",
+        "hostid": "FLAG",
+        "network_id": 1,
+        "pubkey_node": "n9KQM8vaUwAe9FkTm91ffGi5z8dEzb7wugFLDcobmBMJha6zabp2",
+        "server_state": "full",
+        "validated_ledger": {
+          "age": 2,
+          "base_fee_xrp": 1e-05,
+          "hash": "7375B446A9CF6070531E4CFDEF0F50EBCDBC60487EDCAC5801498F96C45ABF75",
+          "reserve_base_xrp": 1,
+          "reserve_inc_xrp": 0.2,
+          "seq": 466204
+        }
+      },
+      "operator": "XRPL Labs",
+      "remote_ip": "104.26.3.156",
+      "request": {
+        "method": "server_info",
+        "params": [
+          {}
+        ]
+      },
+      "request_utc": "2026-12-13T21:45:04+00:00",
+      "response_bytes": "1152",
+      "result_status": "success",
+      "tls_verify_result": "0",
+      "top_level_keys": [
+        "result"
+      ],
+      "url": "https://testnet.xrpl-labs.com/"
+    },
+    {
+      "completed_utc": "2026-12-13T21:45:05+00:00",
+      "content_type": "application/json",
+      "curl_exit": 0,
+      "edge_headers": {
+        "via": "1.1 google"
+      },
+      "http_status": "200",
+      "http_version": "2",
+      "info": {
+        "build_version": "3.5.0",
+        "complete_ledgers": "4-466204",
+        "hostid": "us-west1-14",
+        "network_id": 1,
+        "pubkey_node": "n9MaQTmRMqasBEvQ7vgwp1KWVCG1v7eC3k2ro7WSxBcATwgpiH8N",
+        "server_state": "full",
+        "validated_ledger": {
+          "age": 2,
+          "base_fee_xrp": 1e-05,
+          "hash": "7375B446A9CF6070531E4CFDEF0F50EBCDBC60487EDCAC5801498F96C45ABF75",
+          "reserve_base_xrp": 1,
+          "reserve_inc_xrp": 0.2,
+          "seq": 466204
+        }
+      },
+      "operator": "Tatum",
+      "remote_ip": "34.160.43.88",
+      "request": {
+        "method": "server_info",
+        "params": [
+          {}
+        ]
+      },
+      "request_utc": "2026-12-13T21:45:04+00:00",
+      "response_bytes": "1941",
+      "result_status": "success",
+      "tls_verify_result": "0",
+      "top_level_keys": [
+        "result"
+      ],
+      "url": "https://ripple-testnet.gateway.tatum.io"
+    }
+  ],
+  "started_utc": "2026-12-13T21:45:04+00:00",
+  "validated_hash_groups": {
+    "F968DD1C2CFEEC1FC5CF5DFCAEF623DD16777A256C83D3B10770303DCD1BFCA7": [
+      "Ripple",
+      "Honeycluster",
+      "XRPL Labs",
+      "Tatum"
+    ]
+  }
+}

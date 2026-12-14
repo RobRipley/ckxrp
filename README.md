@@ -19,9 +19,31 @@ the threat model, and the build phases.
 
 ## Status
 
-Phases P0–P5 implemented and unit/e2e-tested (125 tests; XRPL primitives locked
-byte-for-byte against `xrpl.js`); developed adversarially (a design review and two
-code reviews, all findings dispositioned). **Pre-audit, NOT for real funds.**
+**Experimental and unaudited. Do not send real funds.**
+
+The default minter uses a single XRPL source. The opt-in
+`independent-verification` feature compares two responses before crediting a
+deposit. Agreement alone cannot establish that the providers have independent
+upstreams.
+
+- [Live Testnet reads](tools/testnet/outcalls/README.md) used a disposable local
+  minter to check a historical payment and a public account balance.
+- [Local ledger and upgrade tests](docs/POCKETIC_E2E.md) used mocked XRPL
+  responses and a stock ICRC ledger. The tests cover conflicting payment
+  amounts, simulated lost replies and recovery across upgrades. Legacy pending
+  deposits with unknown mint history remain held for reconciliation.
+- [Reserve display and local demo](frontend/README.md) show how to interpret
+  reserve observations.
+
+Run the minter library tests in both configurations with Cargo.
+
+```sh
+cargo test --locked -p ckxrp-minter --lib
+cargo test --locked -p ckxrp-minter --lib --features independent-verification
+```
+
+Published test logs use `$REPO` and `$TMPDIR` for local paths. Frozen input
+archives retain their original hashes.
 
 - **Design + decisions:** [docs/superpowers/specs/2026-06-16-ckxrp-minter-design.md](docs/superpowers/specs/2026-06-16-ckxrp-minter-design.md)
 - **Threat model:** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)

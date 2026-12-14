@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'self'; font-src 'self'; form-action 'none'" />
+    <title>ckXRP offline demo fixture</title>
+    <style>
+      .fixture { max-width: 720px; margin: auto; padding: 16px 20px; border-bottom: 1px solid #c79a52; }
+      .fixture strong { color: #e0b24a; }
+      .fixture p { margin: 4px 0 10px; }
+      .fixture-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+      .fixture select { color: #eef2f7; background: #11161f; padding: 3px 6px; }
+    </style>
+  </head>
+  <body>
+    <header class="fixture">
+      <strong>Simulated offline fixture</strong>
+      <p>All addresses, hashes, balances and timestamps below are test data. Do not send XRP.</p>
+      <p>To load the synthetic transaction hash, use <button class="copy" type="button" id="fixture-hash">Use fixture hash</button>.</p>
+      <div class="fixture-controls">
+        <label>
+          Deposit response
+          <select id="deposit-response">
+            <option value="pending">Always pending</option>
+            <option value="recover">Pending, lost reply, recovery</option>
+            <option value="rejected">Minter error</option>
+          </select>
+        </label>
+        <label>
+          Reserve response
+          <select id="reserve-response">
+            <option value="observed">Paired observation</option>
+            <option value="short">Single source, shortfall and halt</option>
+            <option value="disputed">Disputed, historical shortfall</option>
+            <option value="stale">Stale observation</option>
+            <option value="unavailable">Unavailable, prior observation</option>
+            <option value="empty">No snapshot</option>
+            <option value="older">Older minter interface</option>
+            <option value="transport">Replica connection unavailable</option>
+          </select>
+        </label>
+      </div>
+    </header>
+    <div id="root"></div>
+    <script type="module" src="./fixture.js"></script>
+  </body>
+</html>

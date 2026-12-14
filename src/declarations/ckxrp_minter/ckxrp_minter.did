@@ -60,8 +60,7 @@ type NotifyResult = variant {
   // Held for governance recovery (uncreditable: bad/zero/unknown tag, dust,
   // over-cap, or undeterminable delivered amount).
   Quarantined : record { reason : text };
-  // Not yet in a validated ledger (or a verification is already in flight) —
-  // the caller should retry later.
+  // Verification is incomplete or temporarily limited. Retry later.
   Pending;
 };
 // A quarantined deposit awaiting governance recovery.
@@ -73,11 +72,52 @@ type QuarantineView = record {
   drops : nat;
   reason : text;
 };
+type ReconcileSnapshot = record {
+  custody_balance : nat;
+  operator_capital : nat;
+  ledger_supply : nat;
+  derived_supply : nat;
+  pending_mints : nat;
+  quarantined : nat;
+  owed_unsent_withdrawals : nat;
+  ledger_index : nat32;
+};
+type ReconcileVerdict = variant {
+  Ok;
+  UnderBacked : record { shortfall : nat };
+  SupplyMismatch : record { ledger : nat; derived : nat };
+  UnexplainedSurplus : record { surplus : nat };
+};
 type RecoveryAction = variant {
   // Attribute the quarantined deposit to an IC account and mint it.
   AttributeAndMint : record { owner : principal; subaccount : opt blob };
   // Send the quarantined drops back to the original sending XRPL address.
   RefundToSource;
+};
+type ReserveEvidenceStatus = variant {
+  NoObservation;
+  Unavailable;
+  Disputed;
+  Stale;
+  Observed;
+};
+type ReserveSourceMode = variant { SingleSource; PairedSources };
+type ReserveObservation = record {
+  // Local IC time when the custody read returned, in Unix nanoseconds.
+  observed_at_nanos : nat64;
+  ledger_first_observed_at_nanos : nat64;
+  inputs : ReconcileSnapshot;
+  tolerance_drops : nat;
+  verdict : ReconcileVerdict;
+};
+type ReserveSnapshot = record {
+  evidence_status : ReserveEvidenceStatus;
+  source_mode : ReserveSourceMode;
+  last_attempt_at_nanos : opt nat64;
+  // Historical when the latest attempt failed or the evidence is stale.
+  last_completed : opt ReserveObservation;
+  // Current minter halt flag, separate from the recorded verdict.
+  halted : bool;
 };
 type Result = variant { Ok : text; Err : text };
 type Result_1 = variant { Ok : DepositInfo; Err : text };
@@ -147,6 +187,8 @@ service : (InitArg) -> {
   get_deposit_info : (opt blob) -> (Result_1);
   // Public minter status (no registry contents — that mapping is private).
   get_minter_info : () -> (MinterInfo) query;
+  // Latest reconciliation evidence and the current halt flag. Query only.
+  get_reserve_snapshot : () -> (ReserveSnapshot) query;
   get_withdrawal_status : (nat64) -> (opt WithdrawalView) query;
   halt : (text) -> (Result_2);
   // List quarantined deposits (governance only).

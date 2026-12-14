@@ -1,0 +1,67 @@
+{
+  "network": "XRPL Testnet",
+  "sample_account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+  "ledger_index": 466184,
+  "ledger_hash": "B76A6C727693C18AD6F5553B156018B8732F0323B045A5706D47ADC87A8E9CDD",
+  "expected_balance_drops": "184927982",
+  "primary": {
+    "operator": "Ripple",
+    "endpoint": "https://s.altnet.rippletest.net:51234/",
+    "ledger_read_started_utc": "2026-12-13T21:44:02Z",
+    "ledger_request_index": "validated",
+    "ledger_result": {
+      "ledger_index": 466184,
+      "ledger_hash": "B76A6C727693C18AD6F5553B156018B8732F0323B045A5706D47ADC87A8E9CDD",
+      "account_hash": "4F8A3501FF0350B377D713DEFFEEE054F236BBB4982DC6DB0B6BB452CDC655BB",
+      "close_time_iso": "2026-12-13T21:44:01Z",
+      "validated": true
+    },
+    "account_info_read_started_utc": "2026-12-13T21:44:17Z",
+    "account_info_http_status": 200,
+    "account_info_response": {
+      "result": {
+        "account_data": {
+          "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+          "Balance": "184927982",
+          "LedgerEntryType": "AccountRoot",
+          "Sequence": 110,
+          "index": "2B6AC232AA4C4BE41BF49D2459FA4A0347E1B543A4C92FCEE0821C0201E2E9A8"
+        },
+        "ledger_hash": "B76A6C727693C18AD6F5553B156018B8732F0323B045A5706D47ADC87A8E9CDD",
+        "ledger_index": 466184,
+        "status": "success",
+        "validated": true
+      }
+    }
+  },
+  "secondary": {
+    "operator": "Honeycluster",
+    "endpoint": "https://testnet.honeycluster.io/",
+    "ledger_read_started_utc": "2026-12-13T21:44:16Z",
+    "ledger_request_index": 466184,
+    "ledger_result": {
+      "ledger_index": 466184,
+      "ledger_hash": "B76A6C727693C18AD6F5553B156018B8732F0323B045A5706D47ADC87A8E9CDD",
+      "account_hash": "4F8A3501FF0350B377D713DEFFEEE054F236BBB4982DC6DB0B6BB452CDC655BB",
+      "close_time_iso": "2026-12-13T21:44:01Z",
+      "validated": true
+    },
+    "account_info_read_started_utc": "2026-12-13T21:44:17Z",
+    "account_info_http_status": 200,
+    "account_info_response": {
+      "result": {
+        "account_data": {
+          "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+          "Balance": "184927982",
+          "LedgerEntryType": "AccountRoot",
+          "Sequence": 110,
+          "index": "2B6AC232AA4C4BE41BF49D2459FA4A0347E1B543A4C92FCEE0821C0201E2E9A8"
+        },
+        "ledger_hash": "B76A6C727693C18AD6F5553B156018B8732F0323B045A5706D47ADC87A8E9CDD",
+        "ledger_index": 466184,
+        "status": "success",
+        "validated": true
+      }
+    }
+  }
+}

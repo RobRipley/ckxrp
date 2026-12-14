@@ -1,0 +1,43 @@
+XRP-41 start UTC 2026-12-14T07:46:32Z, PocketIC Rust client 9.0.2, pocket-ic-server 9.0.3
+Frozen baseline SHA256 4e11babdde2cece6f37f9f452a976861da9efede1732d230c0cade56976842c2 xrp32-2026-12-13-inputs.tar.gz
+Frozen baseline SHA256 47ffe2c3576ff3aa9cb4eb45173b1eea9620e20c0bffbef93b41b25feacd3d8d xrp39-2026-12-13-integrated-inputs.tar.gz
+XRP-41 harness input 6586e3d7963df7573bba13a363b2636e8d36f91b45bfb30e6e93ce3203e1776b tools/pocketic/freeze_inputs.py
+XRP-41 harness input 616f64ee9d1891d9a4b3a6b8108bbc2e5b7b701e2133295ba4a079fe638b0b6a tools/pocketic/run_reserve_snapshot.sh
+XRP-41 harness input 4b12e93517e060a3c0d45e11b2750e93d5f24ffec7b88a1db171f526d1ae4f27 tools/pocketic/tests/common/mod.rs
+XRP-41 harness input 1f5081b18fadd60c0ed7bd7bc5c73157a1bb6e1142c816c4662de3c8a12ed5fb tools/pocketic/tests/lost_mint_reply.rs
+XRP-41 harness input e0398ea6540e720e9d6baed4ebe7647c89522db8f53b4fa06139126c4650658d tools/pocketic/tests/lost_mint_reply/legacy_pending_upgrade.rs
+XRP-41 harness input a679c381ba565ca37433e7837b5878065a8a87175c3cbda88958c55ca3d62ad0 xrp41-inputs.json
+Frozen upgrade harness archive SHA256 a81d1ccfe4fbb754692fbaa779a6f0ce621869dd8db755f77b36a311c1f44746 $REPO/tools/pocketic/evidence/xrp41-2026-12-13-harness.tar.gz
+f4582af3f64829ea137fa2e9d8a2af81d6e366ca8ae8ee825c608ac0de8fc6ef  $REPO/target/pocketic-artifacts/ic-icrc1-ledger.wasm.gz
+e4daad1f7cb6617505f21829bf02737bfe43707a3dc1c06282f37c863433ff3d  $REPO/target/pocketic-artifacts/pocket-ic
+6ce029d5dc6a430bd9cdc8adcabfb32f7e497dcafaa360974d3d1770b225df52  ledger/ledger.did
+b2f1f3e43a3f168d6b805febf1b8bf87e02dd7cffc4011556a05a85c968ffc80  crates/minter/ckxrp_minter.did
+rustc 1.92.0 (ded5c06cf 2025-12-08)
+
+XRP-41 pre-binding paired minter from XRP-32
+92a76b1eb85ce141d0a98acaa1d95305e831f772c2e0103192442a3e0d4dd956  $TMPDIR/ckxrp-pocketic-xrp41.g6ckle/legacy-target/wasm32-unknown-unknown/release/ckxrp_minter.wasm
+$TMPDIR/ckxrp-pocketic-xrp41.g6ckle/legacy-target/wasm32-unknown-unknown/release/ckxrp_minter.wasm: OK
+
+XRP-41 revised paired minter and relay from XRP-39
+33a786a51ef9dbdfa63b2a2e6408b7f124e34ef35723d63d8f14a70a49986675  $TMPDIR/ckxrp-pocketic-xrp41.g6ckle/minter-target/wasm32-unknown-unknown/release/ckxrp_minter.wasm
+5536db265ddbc2307483982463c5b3b42e162de93a4015f9fde843b12650beab  crates/minter/Cargo.toml
+11c50ca2b4631204af3df95f00c9fc367204214f277892f104248ea1f282a48f  $TMPDIR/ckxrp-pocketic-xrp41.g6ckle/minter-target/wasm32-unknown-unknown/release/examples/lost_mint_reply.wasm
+33a786a51ef9dbdfa63b2a2e6408b7f124e34ef35723d63d8f14a70a49986675  $TMPDIR/ckxrp-pocketic-xrp41.g6ckle/minter-target/wasm32-unknown-unknown/release/ckxrp_minter.wasm
+$TMPDIR/ckxrp-pocketic-xrp41.g6ckle/minter-target/wasm32-unknown-unknown/release/ckxrp_minter.wasm: OK
+$TMPDIR/ckxrp-pocketic-xrp41.g6ckle/minter-target/wasm32-unknown-unknown/release/examples/lost_mint_reply.wasm: OK
+
+running 1 test
+Dec 14 07:49:31.919 WARN s:/n:/ic_query_stats/payload_builder Current stats are uninitialized. This warning should go away after some minutes if the replica is processing query calls.
+Dec 14 07:49:32.280 WARN s:/n:/ic_query_stats/payload_builder Current stats are uninitialized. This warning should go away after some minutes if the replica is processing query calls.
+notify_deposit: mocked XRPL tx at https://deposit-a.invalid/ with HTTP 200
+notify_deposit: mocked XRPL tx at https://deposit-b.invalid/ with HTTP 200
+XRP-41 pre-binding mint: original timestamp 1800000000000000012, stock block 0, balance and supply 8000000, legacy notify Pending with zero minter events
+upgraded minter 7tjcv-pp777-77776-qaaaa-cai in place, ledger 7uieb-cx777-77776-qaaaq-cai
+XRP-41 lease expiry: mocked XRPL account_info at https://reserve-primary.invalid/ with HTTP 503
+2027-01-15 08:05:01.000000029 UTC: [Canister 7tjcv-pp777-77776-qaaaa-cai] Reconciliation skipped: reserve evidence unavailable (primary): HTTP or RPC response did not yield an account
+XRP-41 after forward upgrade and lease expiry: legacy pending deposit has unresolved mint history; governance review required; zero new provider or ledger requests, zero events and quarantine, original route and balance retained
+notify_deposit: mocked XRPL tx at https://deposit-a.invalid/ with HTTP 200
+notify_deposit: mocked XRPL tx at https://deposit-b.invalid/ with HTTP 200
+XRP-41 unrelated deposit settled at block 1: both balances 8000000, stock supply 16000000, one mint event and 8000000 derived supply; legacy hash still held
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 5.33s
